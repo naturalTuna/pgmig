@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# 벤치마크 / 툴 비교용 (test/oracle/05_bench_data.sql 의 PGMIG_BENCH)
+#   cp conf/pgmig.conf.bench conf/pgmig.conf ; chmod 600 conf/pgmig.conf
+#   SRC_DBSERVER 만 바꾸면 됨. target DB 는 툴마다 따로 (createdb mig_pgmig)
+PGHOST=/tmp
+PGPORT=5432
+PGDATABASE=mig_pgmig
+PGUSER=postgres
+
+SRC_TYPE=oracle
+SRC_DBSERVER='//<오라클 IP>:1521/<PDB 서비스명>'
+SRC_USER=PGMIG_READER
+SRC_PASSWORD='Pgmig_2026'
+SRC_SCHEMAS='PGMIG_BENCH'          # target 스키마 = pgmig_bench (다른 툴과 같은 이름으로 채점)
+
+JOBS=4                             # 다른 툴과 같은 병렬도로 맞출 것
+CHUNK_ROWS=200000                  # BENCH_BIG 5청크, BENCH_PART 3청크 (SCALE=1)
+VERIFY_MODE=full
+PROGRESS_SEC=10
+SPLIT_COLS='PGMIG_BENCH.BENCH_NOPK:LOG_DT'
+
+ORA_DICT=dba
+ORA_USE_SCN=on                     # 이관 중 BENCH_CHURN_ACCT 를 돌려도 한 시점으로 읽는지 (스냅샷 일관성 시나리오)
+ORA_PREFETCH=1000                  # 속도 비교 때 1000 / 5000 두 번 재 볼 것
+ORA_MAX_LONG=32767
+ORA_STRIP_ZEROS=off
+ORA_PARTITIONS=on
+ORA_ISOLATION_LEVEL=serializable
