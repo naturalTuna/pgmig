@@ -6,6 +6,8 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
   02_oracle_change_after_load.sql 시나리오 A: 이관 후 소스가 바뀐 경우
   03_pg_corrupt_target.sql       시나리오 B: target 데이터가 깨진 경우
   04_oracle_daily_changes.sql    시나리오 D: 며칠에 나눠 이관하는 도중 소스가 바뀌는 경우 (마감 / SPLIT_COLS / sync)
+  05_bench_data.sql              다른 툴과 비교용 데이터 (PGMIG_BENCH)        -> bench/ORACLE_BENCH_GUIDE.txt
+  06_bench_fingerprint.sql       오라클에서 직접 계산한 지문 (툴과 무관한 정답지)
   check_result.sql               target 에서 결과 자동 확인 (PASS/FAIL/SKIP)
   ../../conf/pgmig.conf.oracle-test  이 테스트용 설정
 

@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# ora2pg 비교용 설정 (PGMIG_BENCH -> mig_ora2pg.pgmig_bench)
+#   ora2pg 25.x 기준. 지시어 이름이 버전마다 조금 다를 수 있으니
+#   설치 후 ora2pg 가 만든 ora2pg.conf.dist 에서 같은 이름이 있는지 확인할 것
+#   값 뒤에 주석을 붙이면 값으로 읽힐 수 있어 주석은 항상 윗줄에 둠
+#   사용: ora2pg -c bench/ora2pg.conf.bench -t <TYPE> ...   (bench/ORACLE_BENCH_GUIDE.txt 5-2)
+
+# Instant Client 경로 (설치한 버전으로)
+ORACLE_HOME     /usr/lib/oracle/19.25/client64
+ORACLE_DSN      dbi:Oracle:host=<오라클 IP>;service_name=<PDB 서비스명>;port=1521
+ORACLE_USER     PGMIG_READER
+ORACLE_PWD      Pgmig_2026
+# PGMIG_READER 는 SELECT ANY DICTIONARY 가 있으므로 DBA_* 사용
+USER_GRANTS     0
+NLS_LANG        AMERICAN_AMERICA.AL32UTF8
+
+SCHEMA          PGMIG_BENCH
+# target 스키마 = pgmig_bench
+EXPORT_SCHEMA   1
+CREATE_SCHEMA   1
+# target PG 메이저
+PG_VERSION      18
+
+# 직접 적재 (파일로 떨구지 않고 바로 PG 로)
+PG_DSN          dbi:Pg:dbname=mig_ora2pg;host=127.0.0.1;port=5432
+PG_USER         postgres
+PG_PWD          <postgres 비번>
+
+# 병렬 — pgmig JOBS=4 와 맞춤
+# PG 쪽 적재 프로세스 (-j)
+JOBS            4
+# 한 테이블을 오라클에서 나눠 읽는 수 (-J). 숫자 PK 가 있어야 나눔
+ORACLE_COPIES   4
+# 동시에 처리할 테이블 수 (-P). -J 와 곱해지므로 처음엔 1
+PARALLEL_TABLES 1
+DATA_LIMIT      10000
+
+# 데이터 / 타입
+# 기본값으로 먼저 돌려서 BENCH_LOB ID=0 (5MB BLOB) 결과를 기록
+LONGREADLEN     1048576
+# 0 = 잘리면 에러 (조용히 잘리지 않게)
+LONGTRUNCOK     0
+PG_INTEGER_TYPE 1
+PG_NUMERIC_TYPE 1
+DEFAULT_NUMERIC numeric
+# 다시 돌릴 때 비우고 적재
+TRUNCATE_TABLE  1
+DROP_FKEY       0
+STOP_ON_ERROR   0
+
+# 인덱스 / 제약을 데이터 적재 뒤에 따로 실행 (pgmig 의 index / fk 단계와 같은 순서)
+FILE_PER_CONSTRAINT 1
+FILE_PER_INDEX      1
+FILE_PER_FKEYS      1
+OUTPUT_DIR          ./ora2pg_out
+
+# 검증 (TEST_DATA): 기본은 테이블당 일부 행만 비교. 전체 비교 시간도 재 보려면 크게
+DATA_VALIDATION_ROWS 10000
+
+# (5-2 의 B 방식) oracle_fdw 로 데이터를 옮길 때만 주석 해제 — target 에 oracle_fdw 필요
+#FDW_SERVER           orcl
+#ORACLE_FDW_COPY_MODE binary
