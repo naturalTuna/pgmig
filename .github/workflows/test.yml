@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# PR / main 에서 오라클 없이 되는 테스트 전부 실행 + 릴리스 tarball 생성 확인
+#   여기서 확인하지 않는 것: 실제 오라클 (test/oracle/ROUNDS.txt), 진짜 Instant Client 로 빌드
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:        # release.yml 이 태그에서 같은 검사를 다시 돌림
+permissions:
+  contents: read
+jobs:
+  test:
+    name: PG ${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [18, 17, 16, 15, 14]
+    env:
+      PG: ${{ matrix.pg }}
+      PGHOST: /var/run/postgresql
+      PGPORT: "5518"
+      PGUSER: postgres
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@v6
+      - name: PostgreSQL 설치
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq "postgresql-$PG" "postgresql-server-dev-$PG" gcc make zip unzip
+          sudo pg_createcluster "$PG" ci -p 5518 --locale C.UTF-8
+          echo "local all all trust" | sudo tee "/etc/postgresql/$PG/ci/pg_hba.conf"
+          sudo pg_ctlcluster "$PG" ci start
+          psql -XAtc "SELECT version()"
+      - name: 문법 / 오라클 쿼리 검사
+        run: |
+          git ls-files '*.sh' | while read -r f; do bash -n "$f" || exit 1; done
+          git ls-files '*.sh' | xargs shellcheck -S error
+          python3 test/lint_oracle_queries.py
+      - name: SQL 변환 (test/convert)
+        if: ${{ !cancelled() }}
+        run: bash test/convert/run_convert.sh
+      - name: 전체 흐름 (test/selftest.sh)
+        if: ${{ !cancelled() }}
+        run: bash test/selftest.sh
+      - name: 전체 흐름 — 정렬이 바이트 순서와 다른 DB (ICU ko)
+        if: ${{ !cancelled() && matrix.pg >= 15 }}
+        run: SELFTEST_DBOPT="TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'ko' LOCALE 'C.UTF-8'" bash test/selftest.sh
+      - name: 가짜 오라클 딕셔너리 (test/mock_oracle)
+        if: ${{ !cancelled() }}
+        run: bash test/mock_oracle/run_mock.sh
+      - name: fdw 스크립트 (test/fdw)
+        if: ${{ !cancelled() }}
+        run: PG_CONFIG="/usr/lib/postgresql/$PG/bin/pg_config" bash test/fdw/run_fdw.sh
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/make_release.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: tarball 만으로 실행되는지 확인
+        run: |
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/pgmig-* && ./pgmig.sh version && bash fdw/download.sh --help

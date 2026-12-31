@@ -1,4 +1,4 @@
-pgmig v1.0.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
+pgmig v1.1.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
 =====================================================================
 
 target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
@@ -332,6 +332,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
   - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
   - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
+  - fdw/ 스크립트     Rocky 9 + PG 18.7 에서 Instant Client 23.26.4 받기 -> 빌드 -> 19c 접속, 쓰는 DB 가 있으면 제거 거부
   - PL/SQL 원본 추출  2회차 객체 8개 모두 추출, 난이도가 예상값과 같음
   - 문자 PK 분할      대소문자/기호/한글/앞 공백이 섞인 10만 행 -> 2만 행씩 5청크, 전 행 일치, 빠지거나 겹친 행 없음
   - 뷰 변환 + 비교    2회차 데이터: 7개 중 6개 생성(PL/SQL 함수 1개 제외), 6개 모두 일치 (가장 큰 뷰 100만 행)
@@ -357,7 +358,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
-  - fdw/ 스크립트로 진짜 Oracle 파일을 받아 빌드 (지금은 가짜 Instant Client 로만 확인), Instant Client 19 로 구버전 접속
+  - Instant Client 19 (fdw/download.sh --client 19) 로 구버전 오라클 접속
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
