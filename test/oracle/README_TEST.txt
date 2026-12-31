@@ -84,10 +84,10 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
     성공: 자기참조 FK, ON DELETE SET NULL/CASCADE, 스키마 간 FK(customer -> ref.ref_code), NOT VALID FK(fk_noval)
 
 (8) ./pgmig.sh view
-    기대: 생성 16 / 실패 4
+    기대: 생성 17 / 실패 3
       변환해서 생성: (+)->LEFT JOIN, DECODE->CASE, ROWNUM->LIMIT, LISTAGG->string_agg, TRUNC(날짜)->date_trunc, ||->concat,
-                     nvl->coalesce, dual 제거, MINUS->EXCEPT, 스키마 이름 매핑, WITH READ ONLY 제거
-      실패: v_emp_tree(CONNECT BY), v_plsql_func(PL/SQL 함수), v_ext(이관 안 한 스키마), v_unsupported(이관 제외된 테이블)
+                     nvl->coalesce, CONNECT BY->WITH RECURSIVE, dual 제거, MINUS->EXCEPT, 스키마 이름 매핑, WITH READ ONLY 제거
+      실패: v_plsql_func(PL/SQL 함수), v_ext(이관 안 한 스키마), v_unsupported(이관 제외된 테이블)
     ./pgmig.sh viewcheck
     기대: 다름 / 비교 실패 0. 단 v_dual(SYSDATE)은 실행 시각 차이로, v_top10(정렬 없는 ROWNUM)은 뽑힌 행 차이로 다를 수 있음
 
@@ -107,16 +107,10 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
 
 4. 수동 처리 연습
 ---------------------------------------------------------------------
-(11) 뷰 하나 고치기 (CONNECT BY -> WITH RECURSIVE)
-     vi rpt_manual/views/app.v_emp_tree.sql
-        맨 아래 CREATE VIEW ... AS 뒤를 아래로 교체
-          WITH RECURSIVE t AS (
-            SELECT empno, mgr, 1 AS lvl FROM emp WHERE mgr IS NULL
-            UNION ALL SELECT e.empno, e.mgr, t.lvl + 1 FROM emp e JOIN t ON e.mgr = t.empno)
-          SELECT empno, mgr, lvl FROM t;
-     psql -d migtest -f rpt_manual/views/app.v_emp_tree.sql
-     ./pgmig.sh view          -> "수동생성 1" 로 집계됨
-     ./pgmig.sh viewcheck     -> 손으로 고친 뷰도 오라클 결과와 비교됨
+(11) 뷰 하나 고치기 (PL/SQL 함수를 직접 만들어 줌)
+     psql -d migtest -c "CREATE FUNCTION app.f_grade(p numeric) RETURNS varchar LANGUAGE sql IMMUTABLE AS \$\$ SELECT CASE WHEN p >= 5000 THEN 'HIGH' WHEN p >= 2000 THEN 'MID' ELSE 'LOW' END \$\$"
+     ./pgmig.sh view          -> v_plsql_func 까지 생성됨 (18 / 2)
+     ./pgmig.sh viewcheck     -> 직접 만든 함수의 결과도 오라클과 비교됨
 
 (12) 실패한 DDL 하나 고치기
      psql -d migtest -c "ALTER TABLE app.coll_t ADD CONSTRAINT coll_t_pk PRIMARY KEY (id)"
@@ -184,7 +178,7 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
 7. 실제 19c 에서 확인된 것 (2026-12-31, Oracle 19.3 EE -> PG 18.7)
 ---------------------------------------------------------------------
 대상 37 / 제외 6, fk 실패 1, check_result.sql 108개 전부 PASS
-  (뷰·인덱스 변환을 넓히기 전 버전이라 그때는 index 실패 6, view 11 / 9. 지금 기대값 4, 16 / 4 는 가짜 딕셔너리로 확인)
+  (뷰·인덱스 변환을 넓히기 전 버전이라 그때는 index 실패 6, view 11 / 9. 지금 기대값 4, 17 / 3 은 가짜 딕셔너리로 확인)
 시나리오 A, B 도 기대한 5개 청크씩만 불일치 -> repair 후 전부 OK
   - A 의 repair 뒤 "fk_noval_dept 고아 1행" 은 정상 (오라클에서도 NOVALIDATE 로 들어 있던 행)
   - NaN/Inf, 기원전 날짜, LOCAL TIME ZONE, EMPTY_BLOB(0바이트), XMLTYPE 모두 기대대로 변환됨
