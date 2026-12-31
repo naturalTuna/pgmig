@@ -63,6 +63,8 @@ DECLARE
   e_col t_vc; e_met t_vc; e_sql t_vc;
   k PLS_INTEGER;
   stmt CLOB; cur INTEGER; rc INTEGER; v VARCHAR2(4000); t0 NUMBER;
+  -- 블록 안에서 만든 함수(pgname)와 SQLERRM 은 SQL 문 안에서 못 쓰므로 변수에 담아서 INSERT
+  v_tab VARCHAR2(128); v_col VARCHAR2(128); v_met VARCHAR2(10); v_err VARCHAR2(400); v_sec NUMBER;
 
   FUNCTION pgname(n VARCHAR2) RETURN VARCHAR2 IS
   BEGIN RETURN CASE WHEN n = UPPER(n) THEN LOWER(n) ELSE n END; END;
@@ -76,6 +78,7 @@ BEGIN
                AND (iot_type IS NULL OR iot_type = 'IOT') AND secondary = 'N'
                AND table_name NOT LIKE 'BIN$%'
              ORDER BY owner, table_name) LOOP
+    v_tab := pgname(t.table_name);
     k := 0; e_col.DELETE; e_met.DELETE; e_sql.DELETE;
     add_m(NULL, 'rows', 'COUNT(*)');
     FOR c IN (SELECT column_name, data_type FROM dba_tab_columns
@@ -149,17 +152,19 @@ BEGIN
       rc := DBMS_SQL.EXECUTE_AND_FETCH(cur);
       FOR i IN 1 .. k LOOP
         DBMS_SQL.COLUMN_VALUE(cur, i, v);
-        INSERT INTO PGMIG_FP.FP (OWNER, TAB, COL, METRIC, VAL, SECS)
-        VALUES (t.owner, pgname(t.table_name), CASE WHEN e_col(i) IS NOT NULL THEN pgname(e_col(i)) END, e_met(i), v,
-                (DBMS_UTILITY.GET_TIME - t0) / 100);
+        v_col := CASE WHEN e_col(i) IS NOT NULL THEN pgname(e_col(i)) END;
+        v_met := e_met(i);
+        v_sec := (DBMS_UTILITY.GET_TIME - t0) / 100;
+        INSERT INTO PGMIG_FP.FP (OWNER, TAB, COL, METRIC, VAL, SECS) VALUES (t.owner, v_tab, v_col, v_met, v, v_sec);
       END LOOP;
       DBMS_SQL.CLOSE_CURSOR(cur);
       DBMS_OUTPUT.PUT_LINE('  ' || RPAD(t.owner || '.' || t.table_name, 40) || LPAD(k, 4) || ' 지표  '
                            || TO_CHAR((DBMS_UTILITY.GET_TIME - t0) / 100, 'FM9990.00') || '초');
     EXCEPTION WHEN OTHERS THEN
+      v_err := SUBSTR(SQLERRM, 1, 130);
       IF DBMS_SQL.IS_OPEN(cur) THEN DBMS_SQL.CLOSE_CURSOR(cur); END IF;
-      INSERT INTO PGMIG_FP.FP (OWNER, TAB, COL, METRIC, VAL) VALUES (t.owner, pgname(t.table_name), NULL, 'error', SUBSTR(SQLERRM, 1, 400));
-      DBMS_OUTPUT.PUT_LINE('  ' || RPAD(t.owner || '.' || t.table_name, 40) || ' 실패: ' || SQLERRM);
+      INSERT INTO PGMIG_FP.FP (OWNER, TAB, COL, METRIC, VAL) VALUES (t.owner, v_tab, NULL, 'error', v_err);
+      DBMS_OUTPUT.PUT_LINE('  ' || RPAD(t.owner || '.' || t.table_name, 40) || ' 실패: ' || v_err);
     END;
     DBMS_LOB.FREETEMPORARY(stmt);
     COMMIT;
