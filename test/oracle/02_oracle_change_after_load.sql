@@ -20,7 +20,8 @@ SELECT 900000 + LEVEL * 3, 1, 1, SYSDATE, 100, 'NEW', '이관 후 추가 ' || LE
 -- 값만 변경 (건수는 그대로 -> count 검증은 못 잡고 full 검증만 잡음)
 UPDATE ORDERS SET AMOUNT = AMOUNT + 0.01 WHERE ORDER_ID = 30000;
 UPDATE DEPT SET LOC = '부산' WHERE DEPTNO = 10;
-UPDATE ALL_TYPES SET C_CLOB = C_CLOB || '!' WHERE ID = 2;    -- 큰 CLOB 끝 1글자
+-- 큰 CLOB 끝 1글자
+UPDATE ALL_TYPES SET C_CLOB = C_CLOB || '!' WHERE ID = 2;
 
 -- 행 삭제 (복합 PK 테이블 = 청크 1개)
 DELETE FROM ORDER_ITEM WHERE ORDER_ID = 3 AND LINE_NO = 1;
