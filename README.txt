@@ -6,6 +6,7 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 
   설치(install) -> 이관(data) -> 검증(verify) -> 삭제(cleanup)
 
+- target PostgreSQL: 15 ~ 19 (EOL 된 14 이하는 테스트하지 않음)
 - 필요한 것: bash, psql 뿐 (python/perl 의존성 없음 -> 폐쇄망에 그대로 반입)
 - 로직은 전부 target DB 안의 pgmig 스키마(PL/pgSQL)에 들어감 -> cleanup 하면 같이 사라짐
 - 소스 종류별 차이는 sql/src_<type>.sql 플러그인으로 분리
@@ -358,6 +359,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
+  - PostgreSQL 19 로 실제 오라클 이관 (오라클 없이 되는 테스트 전부와 oracle_fdw 2.9.0 의 PG 쪽 컴파일은 19.0 에서 통과)
   - Instant Client 19 (fdw/download.sh --client 19) 로 구버전 오라클 접속
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
