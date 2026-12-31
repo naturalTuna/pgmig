@@ -7,6 +7,7 @@ v1.1.0 (2026-12-31)
     (LD_LIBRARY_PATH, ldconfig 설정과 PG 재시작이 필요 없음)
   - 릴리스에 pgmig-X.Y.Z.tar.gz 와 sha256 첨부, PR 마다 자동 테스트
   - PostgreSQL 19 를 테스트 대상에 추가, EOL 된 14 는 제외 (지원 범위 15 ~ 19)
+  - manifest.json: 지원 PG 범위와 필요한 rpm (pg_project 의 pg_download.sh 가 읽음)
   - 수정: PostgreSQL 14 에서 install 이 실패하던 문제 (v1.0.0 에만 있음, PG15 이상은 영향 없음)
 
 v1.0.0 (2026-12-31)
