@@ -156,8 +156,8 @@ nchar_truth() {
   { [ -z "$PDB" ] || echo "ALTER SESSION SET CONTAINER = $PDB;"
     cat <<'SQL'
 SET HEADING OFF FEEDBACK OFF PAGESIZE 0 LINESIZE 1000 TRIMSPOOL ON
-SELECT 'ROW,' || ID || ',nvc,' || RAWTOHEX(UTL_RAW.CAST_TO_RAW(NVC)) || ',' || RAWTOHEX(UTL_I18N.STRING_TO_RAW(NVC, 'AL32UTF8')) FROM PGMIG_BENCH.BENCH_TEXT WHERE ID < 100 AND NVC IS NOT NULL ORDER BY ID;
-SELECT 'ROW,' || ID || ',nch,' || RAWTOHEX(UTL_RAW.CAST_TO_RAW(RTRIM(NCH))) || ',' || RAWTOHEX(UTL_I18N.STRING_TO_RAW(RTRIM(NCH), 'AL32UTF8')) FROM PGMIG_BENCH.BENCH_TEXT WHERE ID < 100 AND RTRIM(NCH) IS NOT NULL ORDER BY ID;
+SELECT 'ROW,' || ID || ',nvc,' || RAWTOHEX(UTL_RAW.CAST_TO_RAW(NVC)) || ',' || RAWTOHEX(UTL_RAW.CONVERT(UTL_RAW.CAST_TO_RAW(NVC), 'AMERICAN_AMERICA.AL32UTF8', 'AMERICAN_AMERICA.AL16UTF16')) FROM PGMIG_BENCH.BENCH_TEXT WHERE ID < 100 AND NVC IS NOT NULL ORDER BY ID;
+SELECT 'ROW,' || ID || ',nch,' || RAWTOHEX(UTL_RAW.CAST_TO_RAW(RTRIM(NCH))) || ',' || RAWTOHEX(UTL_RAW.CONVERT(UTL_RAW.CAST_TO_RAW(RTRIM(NCH)), 'AMERICAN_AMERICA.AL32UTF8', 'AMERICAN_AMERICA.AL16UTF16')) FROM PGMIG_BENCH.BENCH_TEXT WHERE ID < 100 AND RTRIM(NCH) IS NOT NULL ORDER BY ID;
 SQL
   } | docker exec -i $C sqlplus -S -L / as sysdba | sed -n 's/^ROW,//p' | tr -d '\r ' >"$OUT/nchar_truth.csv"
 }
@@ -177,6 +177,7 @@ CREATE TEMP VIEW j AS
 SELECT id, col, pg_ok AS "PG = 저장된 원본", same_as_conv AS "PG = 채점기 변환", val AS "PG 값", left(utf16, 48) AS "원본 UTF-16", left(conv, 48) AS "채점기 변환"
   FROM j WHERE NOT pg_ok OR pg_ok IS NULL OR NOT same_as_conv ORDER BY col, id;
 SELECT 'nchar 행: ' || count(*) || ', 원본과 같음: ' || count(*) FILTER (WHERE pg_ok) FROM j;
+CREATE TABLE IF NOT EXISTS bench_fp.nchar_rows AS SELECT id, col, pg_ok, same_as_conv FROM j;
 SQL
 }
 
@@ -199,6 +200,8 @@ round2() {
   # TIMESTAMP(9) 가 마이크로초로 반올림되며 자정을 넘는 행 (19c 에서도 같은 결과)
   grade "2회차" pgmig_bench PGMIG_BENCH "tab = 'bench_time' AND col = 't9'"
   nchar_truth; sec "NVARCHAR2 / NCHAR 행 단위 비교 (ORA_NCHAR=auto)"; nchar_rows
+  expect0 "2회차: NVARCHAR2/NCHAR 가 저장된 원본과 다른 행" "SELECT CASE WHEN count(*) = 0 THEN -1 ELSE count(*) FILTER (WHERE pg_ok IS NOT TRUE) END FROM bench_fp.nchar_rows"
+  expect0 "2회차: 채점기 변환이 원본과 다른 행" "SELECT count(*) FILTER (WHERE same_as_conv IS NOT TRUE AND pg_ok) FROM bench_fp.nchar_rows"
   [ "$CS" != AL32UTF8 ] || return 0
 
   sec "참고: ORA_NCHAR=off 로 옮기면 NVARCHAR2 / NCHAR 가 어떻게 되는지"
@@ -208,6 +211,7 @@ round2() {
   make_conf pgmig.conf.bench $DB "ORA_NCHAR=off" "EXCLUDE_TABLES='$list'" "SPLIT_COLS="
   step install && step analyze && step schema && step data && step verify
   load_fp; nchar_rows
+  result INFO "ORA_NCHAR=off: 원본과 달라진 행 (NVARCHAR2/NCHAR)" "$(q "SELECT count(*) FILTER (WHERE pg_ok IS NOT TRUE) || ' / ' || count(*) FROM bench_fp.nchar_rows")"
   result INFO "ORA_NCHAR=off: verify 가 찾은 불일치 청크" "$(q "SELECT count(*) FROM pgmig.tasks WHERE v_status <> 'ok'")"
   result INFO "ORA_NCHAR=off: 채점기가 찾은 불일치" "$(q "SELECT coalesce(string_agg(col || ':' || metric, ' '), '없음') FROM bench_fp.compare('pgmig_bench', 'PGMIG_BENCH') WHERE tab = 'bench_text' AND status = 'DIFF'")"
 }
