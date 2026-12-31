@@ -171,7 +171,7 @@ cmd_install() {
   [ -f "$BASE/sql/src_${SRC_TYPE}.sql" ] || die "플러그인 파일 없음: sql/src_${SRC_TYPE}.sql"
   [ -n "${SRC_SCHEMAS:-}" ] || die "SRC_SCHEMAS 필요"
   [ "$(q "SELECT count(*) FROM pg_available_extensions WHERE name = '$ext'")" = "1" ] \
-    || die "target 서버에 $ext 가 설치되어 있지 않음 (바이너리 먼저 설치)"
+    || die "target 서버에 $ext 가 설치되어 있지 않음 (바이너리 먼저 설치. oracle_fdw 는 fdw/download.sh -> build.sh)"
   [ "$(q "SELECT count(*) FROM pg_foreign_server WHERE srvname = 'pgmig_src'")" = "0" ] \
     || die "foreign server pgmig_src 가 이미 있음"
 

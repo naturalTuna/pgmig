@@ -23,6 +23,8 @@ conf/pgmig.conf.oracle-test     오라클 테스트용 설정
 sql/core.sql                    공통부 (DDL 큐, 청크 태스크, 이관/검증 워커, diff, 수동 가이드)
 sql/src_oracle.sql              Oracle 플러그인 (딕셔너리 수집, 타입/식/파티션/뷰 변환)
 sql/src_postgres.sql            PostgreSQL 플러그인 (selftest 용)
+fdw/                            oracle_fdw + Instant Client 받기 / 빌드 / 제거
+test/fdw/run_fdw.sh             fdw/ 스크립트 점검 (가짜 Instant Client 사용)
 test/selftest.sh                PG->PG 로 코어 흐름(이관/검증/불일치/재이관/삭제) 점검
 test/mock_oracle/               오라클 없이 오라클 플러그인 변환 로직 점검 (가짜 딕셔너리)
 test/convert/                   오라클 SQL -> PostgreSQL 변환 점검 (변환한 문장을 실행해서 값으로 확인)
@@ -37,11 +39,15 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 2. 사전 준비 (Oracle 소스)
 ---------------------------------------------------------------------
 [target PG 서버]
-  - Oracle Instant Client (basic + sdk) 설치, LD_LIBRARY_PATH / ldconfig 등록
-  - oracle_fdw 빌드/설치 (make && make install)
-    -> pg_project 기준이면 download 단계에서 소스 tarball + Instant Client 를 같이 받아두고
-       extensions 쪽에 "마이그레이션용(임시)" 항목으로 넣으면 됨
-    -> Instant Client 는 재배포 라이선스 조건 확인 후 번들
+  oracle_fdw 와 Oracle Instant Client 가 필요. fdw/ 스크립트로 준비 (이미 설치돼 있으면 그대로 쓰면 됨)
+    1) 인터넷 되는 서버:  bash fdw/download.sh                 (소스가 11.2 ~ 18c 면 --client 19)
+                          -> pgmig_fdw/ 폴더 생성. 통째로 PG 서버에 옮김
+    2) PG 서버:           bash pgmig_fdw/build.sh --pg-config <PG설치경로>/bin/pg_config
+    3) 다 끝나고 제거:    pgmig.sh cleanup 후  bash pgmig_fdw/remove.sh --pg-config <PG설치경로>/bin/pg_config
+  - PG 서버에 필요한 것: gcc make unzip libaio (--client 19 는 libnsl 도), PG 헤더와 pg_config
+  - Instant Client 는 PG 라이브러리 폴더 안에 설치하고 경로를 oracle_fdw.so 에 기록
+    -> LD_LIBRARY_PATH / ldconfig 설정, PG 재시작 필요 없음
+  - Instant Client 는 Oracle 라이선스에 동의해야 받을 수 있음. 외부에 전달하려면 재배포 조건을 먼저 확인할 것
   - HA 구성이면: 스탠바이 붙이기 전에 프라이머리 단독으로 이관하는 게 제일 단순.
     이미 HA 라면 전 노드에 oracle_fdw 를 설치해 둘 것
 
@@ -351,6 +357,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
+  - fdw/ 스크립트로 진짜 Oracle 파일을 받아 빌드 (지금은 가짜 Instant Client 로만 확인), Instant Client 19 로 구버전 접속
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관

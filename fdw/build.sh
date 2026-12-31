@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# =====================================================================
+# [PG 서버] download.sh 가 만든 폴더 안에서 실행. oracle_fdw 빌드 + 설치
+#   - Instant Client 는 PG 라이브러리 폴더 안(pgmig_instantclient)에 넣고, 그 경로를 oracle_fdw.so 에 기록
+#     -> LD_LIBRARY_PATH / ldconfig 설정, PG 재시작 필요 없음
+#   - 설치한 파일 목록을 남겨서 remove.sh 가 그대로 지움
+#   - HA 구성이면 모든 노드에서 실행
+# =====================================================================
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+die() { echo "ERROR: $*" >&2; exit 1; }
+usage() { echo "사용법: bash $(basename "$0") [--pg-config 경로/pg_config]   (기본: PATH 의 pg_config)"; }
+
+PGC=pg_config
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pg-config) [ $# -ge 2 ] || die "--pg-config 값 필요"; PGC=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage; exit 1 ;;
+  esac
+done
+
+# ---- 확인 (여기까지는 아무것도 바꾸지 않음) ----
+[ -f "$HERE/SHA256SUMS" ] && [ -f "$HERE/bundle.conf" ] || die "download.sh 가 만든 폴더 안에서 실행할 것 (SHA256SUMS 없음)"
+( cd "$HERE" && sha256sum --quiet -c SHA256SUMS ) || die "파일이 깨졌거나 바뀜 -> 다시 옮길 것"
+# shellcheck source=/dev/null
+source "$HERE/bundle.conf"
+[ "$(uname -m)" = x86_64 ] || die "x86_64 전용 (현재 $(uname -m))"
+miss=""
+for c in gcc make unzip tar ldd; do command -v $c >/dev/null || miss="$miss $c"; done
+[ -z "$miss" ] || die "필요한 명령 없음:$miss"
+PGC=$(command -v "$PGC") || die "pg_config 를 찾지 못함 -> --pg-config <PG설치경로>/bin/pg_config"
+glibc=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
+[ "$(printf '%s\n' "$IC_GLIBC" "$glibc" | sort -V | head -1)" = "$IC_GLIBC" ] \
+  || die "Instant Client $IC_VER 는 glibc $IC_GLIBC 이상 필요 (현재 $glibc) -> download.sh --client 19"
+[ -f "$("$PGC" --pgxs)" ] || die "PGXS 없음: $("$PGC" --pgxs) (postgresql-devel 필요)"
+[ -f "$("$PGC" --includedir-server)/postgres.h" ] || die "PG 서버 헤더 없음: $("$PGC" --includedir-server)"
+
+LIB=$("$PGC" --pkglibdir); EXT="$("$PGC" --sharedir)/extension"
+IC="$LIB/pgmig_instantclient"
+[ ! -e "$IC" ] || die "이미 설치됨: $IC (다시 하려면 remove.sh 먼저)"
+[ ! -e "$LIB/oracle_fdw.so" ] && [ ! -e "$EXT/oracle_fdw.control" ] \
+  || die "oracle_fdw 가 이미 있음 (이 스크립트가 설치한 게 아님) -> 그대로 쓰면 되고, 덮어쓰지 않음"
+for d in "$LIB" "$EXT"; do [ -w "$d" ] || die "쓰기 권한 없음: $d (PG 설치 계정 또는 root 로 실행)"; done
+
+echo "PG        : $("$PGC" --version)  ($LIB)"
+echo "oracle_fdw: $FDW_VER / Instant Client $IC_VER"
+
+# ---- 빌드 (임시 폴더) ----
+TMP=$(mktemp -d); DONE=no
+rollback() {
+  rm -rf "$TMP"
+  [ "$DONE" = yes ] && return
+  rm -rf "$IC"; rm -f "$LIB/oracle_fdw.so" "$EXT/oracle_fdw.control" "$EXT"/oracle_fdw--*.sql
+}
+trap rollback EXIT
+umask 022
+mkdir "$TMP/ic" "$TMP/src"
+unzip -q -o "$HERE/files/$BASIC_FILE" -d "$TMP/ic"
+unzip -q -o "$HERE/files/$SDK_FILE" -d "$TMP/ic"
+OH=$(find "$TMP/ic" -mindepth 1 -maxdepth 1 -type d -name 'instantclient_*')
+[ -d "$OH" ] || die "zip 안에 instantclient_* 폴더가 없음"
+[ -e "$OH/libclntsh.so" ] || ln -s "$(cd "$OH" && ls libclntsh.so.* | sort -V | tail -1)" "$OH/libclntsh.so"
+tar -xzf "$HERE/files/$FDW_FILE" -C "$TMP/src" --strip-components=1
+
+echo "빌드 중"
+# RUNPATH 는 라이브러리의 라이브러리까지는 안 찾아줌 -> --disable-new-dtags 로 RPATH 사용
+make -C "$TMP/src" PG_CONFIG="$PGC" ORACLE_HOME="$OH" rpath= PG_LDFLAGS="-Wl,--disable-new-dtags,-rpath,$IC" >"$TMP/make.log" 2>&1 \
+  || { tail -30 "$TMP/make.log" >&2; die "빌드 실패 (위 로그)"; }
+
+# ---- 설치 ----
+rm -rf "$OH/sdk"
+cp -a "$OH" "$IC"
+chmod -R a+rX "$IC"
+install -m 755 "$TMP/src/oracle_fdw.so" "$LIB/"
+install -m 644 "$TMP/src/oracle_fdw.control" "$TMP"/src/oracle_fdw--*.sql "$EXT/"
+if [ "$(id -u)" = 0 ]; then chown -R --reference="$LIB" "$IC" "$LIB/oracle_fdw.so"; chown --reference="$EXT" "$EXT"/oracle_fdw*; fi
+
+lost=$(env -u LD_LIBRARY_PATH ldd "$LIB/oracle_fdw.so" | grep "not found" || true)
+if [ -n "$lost" ]; then
+  echo "$lost" >&2
+  die "라이브러리 없음 (libaio.so.1 -> libaio, libnsl.so.1 -> libnsl 패키지 설치 후 다시 실행). 설치한 파일은 되돌림"
+fi
+{ echo "$LIB/oracle_fdw.so"; ls "$EXT"/oracle_fdw.control "$EXT"/oracle_fdw--*.sql; } >"$IC/PGMIG_FILES"
+DONE=yes
+cat <<EOF
+설치 완료 (PG 재시작 필요 없음)
+다음: pgmig.sh install   (DB 안에 확장을 만드는 건 pgmig 가 함)
+제거: pgmig.sh cleanup 한 뒤   bash remove.sh --pg-config $PGC
+EOF
