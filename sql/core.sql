@@ -12,6 +12,7 @@
 --   FUNCTION  pgmig.src_<type>_count(table_id, col, lo, hi, kind) -> bigint
 --   (선택) FUNCTION pgmig.src_<type>_bounds(table_id, col, n, kind) -> numeric[]   분위수 경계
 --   (선택) FUNCTION pgmig.src_<type>_chunk_sql(pgmig.tasks) text -> 청크 전용 CREATE FOREIGN TABLE pgmig_stage.c<태스크id> 문, NULL 이면 안 씀
+--   (선택) FUNCTION pgmig.src_<type>_view_sql(view_id) text -> viewcheck 용 CREATE FOREIGN TABLE pgmig_stage.v<id> 문
 --   kind: NULL(숫자 PK) / num / time(값은 epoch 초) -> pgmig.cond(col, lo, hi, kind) 와 같은 범위여야 함
 -- =====================================================================
 CREATE SCHEMA pgmig;
@@ -149,8 +150,12 @@ CREATE TABLE pgmig.views (
   sql         text,            -- 자동 변환 후 CREATE VIEW 문
   status      text NOT NULL DEFAULT 'pending',   -- pending / done / failed / manual(사용자가 직접 생성)
   sqlstate    text,
-  error       text
+  error       text,
+  v_status    text,            -- viewcheck: NULL(안 함) / ok / mismatch / error / skip
+  v_note      text
 );
+-- 플러그인이 target 스키마에 만들어야 하는 보조 함수 (이관 후에도 남음)
+CREATE TABLE pgmig.helpers (tgt_schema text NOT NULL, name text NOT NULL, sql text NOT NULL);
 
 -- level: ERROR(이관 제외됨) / WARN(확인 필요) / MANUAL(수동 작업 대상) / INFO
 CREATE TABLE pgmig.issues (
@@ -258,7 +263,7 @@ BEGIN
     RAISE EXCEPTION '이미 schema/data 단계가 진행됨. analyze 를 다시 하려면 cleanup --force 후 재설치';
   END IF;
   TRUNCATE pgmig.tables, pgmig.partitions, pgmig.columns, pgmig.constraints, pgmig.indexes,
-           pgmig.sequences, pgmig.comments, pgmig.views, pgmig.issues, pgmig.ddl, pgmig.tasks RESTART IDENTITY;
+           pgmig.sequences, pgmig.comments, pgmig.views, pgmig.helpers, pgmig.issues, pgmig.ddl, pgmig.tasks RESTART IDENTITY;
 
   EXECUTE format('CALL pgmig.%I()', 'src_' || v_type || '_catalog');
 
@@ -359,6 +364,9 @@ BEGIN
     FROM (SELECT tgt_schema s FROM pgmig.tables WHERE migrate
           UNION SELECT tgt_schema FROM pgmig.sequences
           UNION SELECT tgt_schema FROM pgmig.views) x ORDER BY s;
+
+  INSERT INTO pgmig.ddl (phase, object, sql)
+  SELECT 'pre', 'function ' || format('%I.%I', tgt_schema, name), sql FROM pgmig.helpers ORDER BY 2;
 
   -- 테이블 + 파티션 (테이블 id 순, 파티션은 상위 -> 하위 순)
   INSERT INTO pgmig.ddl (phase, object, sql)
@@ -545,6 +553,64 @@ BEGIN
     EXIT WHEN n_ok = 0 OR NOT EXISTS (SELECT FROM pgmig.views WHERE status NOT IN ('done', 'manual'));
   END LOOP;
   PERFORM set_config('search_path', 'public', true);
+END $$;
+
+-- 뷰 결과 비교: 소스의 뷰를 FDW 로 읽어 target 뷰와 건수 + 전 행 해시 합 비교 (순서 무관)
+--   숫자는 소수 10자리까지, 실수(real/double)는 유효숫자 6자리로 맞춰 비교 (나눗셈/평균의 끝자리 차이 무시)
+--   플러그인에 src_<type>_view_sql(view_id) 가 있을 때만. 다를 때는 행이 적으면(10만 이하) 한쪽에만 있는 행 수도 셈
+CREATE PROCEDURE pgmig.check_views() LANGUAGE plpgsql AS $$
+DECLARE
+  r      pgmig.views;
+  f      text := 'src_' || pgmig.cfg('src_type') || '_view_sql';
+  q      text;
+  e_src  text;
+  e_tgt  text;
+  s_cnt  bigint; t_cnt bigint; s_h numeric; t_h numeric;
+  only_s bigint; only_t bigint;
+  v_st   text; n_note text; v_det text;
+BEGIN
+  FOR r IN SELECT * FROM pgmig.views WHERE status IN ('done', 'manual') ORDER BY id LOOP
+    v_st := NULL; n_note := NULL;
+    BEGIN
+      PERFORM set_config('search_path', quote_ident(r.tgt_schema) || ', public', true);
+      EXECUTE format('SELECT pgmig.%I($1)', f) USING r.id INTO q;
+      EXECUTE format('DROP FOREIGN TABLE IF EXISTS pgmig_stage.%I', 'v' || r.id);
+      EXECUTE q;
+      SELECT string_agg(replace(e, '@', quote_ident(a.attname)), ', ' ORDER BY a.attnum) INTO e_src
+        FROM (SELECT attname, attnum,
+                     CASE WHEN atttypid = 'numeric'::regtype THEN 'trim_scale(round((@)::numeric, 10))'
+                          WHEN atttypid IN ('real'::regtype, 'double precision'::regtype) THEN 'to_char((@)::float8, ''9.99999EEEE'')'
+                          WHEN atttypid = 'text'::regtype THEN 'nullif(rtrim((@)::text), '''')'
+                          WHEN atttypid = 'xml'::regtype THEN '(@)::text'
+                          ELSE format('(@)::%s', format_type(atttypid, atttypmod)) END AS e
+                FROM pg_attribute WHERE attrelid = format('pgmig_stage.%I', 'v' || r.id)::regclass AND attnum > 0 AND NOT attisdropped) a;
+      EXECUTE format('SELECT count(*), coalesce(sum(hashtextextended(ROW(%s)::text, 0)::numeric), 0) FROM pgmig_stage.%I', e_src, 'v' || r.id) INTO s_cnt, s_h;
+      EXECUTE format('SELECT count(*), coalesce(sum(hashtextextended(ROW(%s)::text, 0)::numeric), 0) FROM %I.%I', e_src, r.tgt_schema, r.tgt_view) INTO t_cnt, t_h;
+      IF s_cnt = t_cnt AND s_h = t_h THEN
+        v_st := 'ok'; n_note := s_cnt || '행 일치';
+      ELSE
+        v_st := 'mismatch'; n_note := format('소스 %s행 / target %s행', s_cnt, t_cnt);
+        IF greatest(s_cnt, t_cnt) <= 100000 THEN
+          e_tgt := format('SELECT ROW(%s)::text x FROM %I.%I', e_src, r.tgt_schema, r.tgt_view);
+          e_src := format('SELECT ROW(%s)::text x FROM pgmig_stage.%I', e_src, 'v' || r.id);
+          EXECUTE format('SELECT (SELECT count(*) FROM (%1$s EXCEPT ALL %2$s) a), (SELECT count(*) FROM (%2$s EXCEPT ALL %1$s) b)', e_src, e_tgt) INTO only_s, only_t;
+          n_note := n_note || format(', 소스에만 %s행 / target 에만 %s행', only_s, only_t);
+          EXECUTE format('SELECT left(string_agg(x, '' | ''), 300) FROM (SELECT ''소스 '' || x AS x FROM (%1$s EXCEPT ALL %2$s) a ORDER BY 1 LIMIT 1) p', e_src, e_tgt) INTO v_det;
+          n_note := n_note || coalesce('. 예) ' || v_det, '');
+          EXECUTE format('SELECT left(string_agg(x, '' | ''), 300) FROM (SELECT ''target '' || x AS x FROM (%2$s EXCEPT ALL %1$s) a ORDER BY 1 LIMIT 1) p', e_src, e_tgt) INTO v_det;
+          n_note := n_note || coalesce(' / ' || v_det, '');
+        END IF;
+        IF r.src_text ~* '\m(sysdate|systimestamp|current_date|current_timestamp)\M' THEN n_note := n_note || '. 현재 시각을 쓰는 뷰라 다를 수 있음'; END IF;
+        IF r.src_text ~* '\mrownum\M' THEN n_note := n_note || '. ROWNUM 을 쓰는 뷰라 정렬이 없거나 동점이면 다를 수 있음'; END IF;
+      END IF;
+      EXECUTE format('DROP FOREIGN TABLE pgmig_stage.%I', 'v' || r.id);
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS n_note = MESSAGE_TEXT, v_det = PG_EXCEPTION_DETAIL;
+      v_st := 'error'; n_note := n_note || coalesce(' / ' || nullif(btrim(v_det), ''), '');
+    END;
+    UPDATE pgmig.views SET v_status = v_st, v_note = left(n_note, 900) WHERE id = r.id;
+    COMMIT;
+  END LOOP;
 END $$;
 
 -- ---------------------------------------------------------------------

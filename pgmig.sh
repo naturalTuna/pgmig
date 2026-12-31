@@ -29,7 +29,8 @@ usage() {
   diff <태스크id> [n]  불일치 청크에서 다른 행의 PK 를 n 개까지 출력
   repair             불일치 청크만 삭제 후 재이관하고 다시 검증
   fk                 FK 생성 (실패분만 재시도)
-  view               뷰 생성 시도 (실패분만 재시도. 의존 객체를 만든 뒤 다시 돌리면 됨)
+  view               뷰 변환 + 생성 시도 (실패분만 재시도. 의존 객체를 만든 뒤 다시 돌리면 됨)
+  viewcheck          만든 뷰의 결과를 소스 뷰와 비교 (건수 + 전 행 해시. 소스가 바뀌지 않은 상태에서)
   status             진행 상황 요약
   resolved <id>...   실패한 DDL 을 수동으로 처리했다고 표시 (report 의 [id] 번호)
   report [파일]      전체 리포트 txt + 수동 작업 폴더(<파일>_manual/) 저장
@@ -408,6 +409,17 @@ cmd_sync() {
   return $rc
 }
 
+cmd_viewcheck() {
+  need_installed
+  [ "$(q "SELECT count(*) FROM pg_proc WHERE proname = 'src_${SRC_TYPE}_view_sql'")" != "0" ] || { log "이 소스 종류는 뷰 비교를 지원하지 않음"; return 0; }
+  [ "$(q "SELECT count(*) FROM pgmig.views WHERE status IN ('done', 'manual')")" != "0" ] || { log "비교할 뷰 없음 (view 먼저)"; return 0; }
+  log "뷰 결과 비교 (소스 뷰 <-> target 뷰)"
+  q "CALL pgmig.check_views()"
+  qt "SELECT count(*) FILTER (WHERE v_status = 'ok') AS \"같음\", count(*) FILTER (WHERE v_status = 'mismatch') AS \"다름\", count(*) FILTER (WHERE v_status = 'error') AS \"비교 실패\" FROM pgmig.views WHERE status IN ('done', 'manual')"
+  qt "SELECT format('%I.%I', tgt_schema, tgt_view) AS view, v_status AS result, left(v_note, 200) AS note FROM pgmig.views WHERE status IN ('done', 'manual') ORDER BY v_status = 'ok', id"
+  [ "$(q "SELECT count(*) FROM pgmig.views WHERE v_status IN ('mismatch', 'error')")" = "0" ]
+}
+
 cmd_view() {
   need_installed
   [ "$(q "SELECT count(*) FROM pgmig.views")" != "0" ] || { log "이관할 뷰 없음"; return 0; }
@@ -493,7 +505,8 @@ cmd_report() {
          WHERE t.migrate GROUP BY t.id ORDER BY 1"
     echo "== 6. 뷰 =="
     qt "SELECT format('%I.%I', tgt_schema, tgt_view) AS view, status,
-               coalesce('[' || sqlstate || '] ' || left(error, 100), '') AS error
+               coalesce(v_status, '-') AS \"결과 비교\",
+               coalesce('[' || sqlstate || '] ' || left(error, 100), left(v_note, 100), '') AS note
           FROM pgmig.views ORDER BY status DESC, 1"
     echo "== 7. 수동 작업 가이드 (실패한 DDL / 뷰) =="
     echo "   * 같은 내용을 SQL 파일로: ${f%.txt}_manual/ddl_failed.sql, ${f%.txt}_manual/views/*.sql"
@@ -591,6 +604,7 @@ cmd_run() {
   [ $rc -eq 0 ] || { cmd_report; die "정합성 검증 실패 -> FK 생성 전 중단 (diff / repair 후 fk, report)"; }
   run_ddl_phase post2 "FK 생성"
   cmd_view
+  cmd_viewcheck || log "결과가 다르거나 비교 못 한 뷰가 있음 -> 리포트 6번 확인"
   cmd_report
   log "완료. 리포트(수동 작업 가이드) 확인 후 문제 없으면: $(basename "$0") cleanup"
 }
@@ -624,6 +638,7 @@ case "$cmd" in
   repair)  cmd_repair ;;
   fk)      run_ddl_phase post2 "FK 생성" ;;
   view)    cmd_view ;;
+  viewcheck) cmd_viewcheck ;;
   status)  cmd_status ;;
   resolved) cmd_resolved "$@" ;;
   report)  cmd_report "$@" ;;

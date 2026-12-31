@@ -94,13 +94,751 @@ BEGIN
   RETURN btrim(s);
 END $$;
 
+-- =====================================================================
+-- 오라클 SQL 식/조회문 -> PostgreSQL (뷰, CHECK, 함수기반 인덱스, default)
+--   토큰 배열로 나눠서 바꿈 -> 문자열 리터럴/따옴표 이름/주석 안은 건드리지 않음
+--   원칙: 결과가 오라클과 같다고 볼 수 있을 때만 바꾸고, 애매하면 그대로 둬서 생성이 실패하게 함 (리포트에 가이드)
+--         바꾼 뷰의 결과는 viewcheck 로 오라클과 비교
+--   안 바꾸는 것: CONNECT BY, PIVOT/UNPIVOT, MODEL, MONTHS_BETWEEN, PL/SQL 함수, 타입을 모르는 컬럼의 날짜 연산
+-- =====================================================================
+CREATE FUNCTION pgmig.ora_tok(s text) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  r text[] := '{}';
+  m text;
+  n int := length(s);
+  i int := 1;
+  q text;
+  j int;
+BEGIN
+  WHILE i <= n LOOP
+    m := substring(substr(s, i) FROM '^\s+');
+    IF m IS NOT NULL THEN i := i + length(m); CONTINUE; END IF;
+    m := substring(substr(s, i, 2) FROM '^..');
+    IF m = '--' THEN
+      i := i + length(substring(substr(s, i) FROM '^[^\n]*')); CONTINUE;
+    ELSIF m = '/*' THEN
+      j := strpos(substr(s, i), '*/');
+      IF j = 0 THEN RETURN r; END IF;
+      i := i + j + 1; CONTINUE;
+    END IF;
+    -- q'[ ... ]'  /  N'...'  /  '...'
+    m := substring(substr(s, i, 4) FROM '^[nN]?[qQ]''.');
+    IF m IS NOT NULL THEN
+      q := translate(right(m, 1), '[({<', '])}>');
+      j := strpos(substr(s, i + length(m)), q || '''');
+      IF j > 0 THEN
+        r := r || quote_literal(substr(s, i + length(m), j - 1));
+        i := i + length(m) + j + 1; CONTINUE;
+      END IF;
+    END IF;
+    m := substring(substr(s, i) FROM '^[nN]?''(?:[^'']|'''')*''');
+    IF m IS NOT NULL THEN r := r || regexp_replace(m, '^[nN]', ''); i := i + length(m); CONTINUE; END IF;
+    m := coalesce(substring(substr(s, i) FROM '^"[^"]*"'),
+                  substring(substr(s, i) FROM '^\(\s*\+\s*\)'),
+                  substring(substr(s, i) FROM '^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?'),
+                  substring(substr(s, i) FROM '^[A-Za-z_\u0080-\uffff][A-Za-z0-9_$#\u0080-\uffff]*'),   -- C 로케일 DB 에서도 한글 이름 인식
+                  substring(substr(s, i) FROM '^(?:\|\||::|<=|>=|<>|!=|\^=|=>|\.\.)'),
+                  substr(s, i, 1));
+    i := i + length(m);
+    r := r || CASE WHEN m ~ '^\(\s*\+\s*\)$' THEN '(+)' WHEN m IN ('!=', '^=') THEN '<>' ELSE m END;
+  END LOOP;
+  RETURN r;
+END $$;
+
+-- 토큰 -> 문자열 (주요 절 앞에서 줄바꿈: 수동 작업 파일에서 읽기 쉽게)
+CREATE FUNCTION pgmig.ora_untok(t text[]) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  r text := '';
+  i int;
+  p text := '';
+  d int := 0;
+  c text;
+BEGIN
+  FOR i IN 1 .. coalesce(cardinality(t), 0) LOOP
+    c := t[i];
+    IF c = ')' THEN d := d - 1; END IF;
+    IF upper(c) IN ('FROM', 'WHERE', 'GROUP', 'HAVING', 'UNION', 'INTERSECT', 'EXCEPT', 'LIMIT') AND d = 0 AND r <> '' THEN
+      r := r || E'\n' || c;
+    ELSIF r = '' OR c IN (',', ')', '.', '::') OR p IN ('(', '.', '::')
+          OR (c = '(' AND p ~ '^[A-Za-z_"\u0080-\uffff]' AND upper(p) <> ALL (pgmig.ora_kw())) THEN
+      r := r || c;
+    ELSE
+      r := r || ' ' || c;
+    END IF;
+    IF c = '(' THEN d := d + 1; END IF;
+    p := c;
+  END LOOP;
+  RETURN r;
+END $$;
+
+-- 괄호 앞에 와도 함수 이름이 아닌 단어 / 피연산자가 아닌 단어
+CREATE FUNCTION pgmig.ora_kw() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+SELECT ARRAY['SELECT','FROM','WHERE','AND','OR','NOT','IN','ON','BY','THEN','ELSE','WHEN','CASE','HAVING','UNION','ALL',
+  'EXCEPT','INTERSECT','MINUS','EXISTS','AS','LIKE','BETWEEN','IS','VALUES','JOIN','ANY','SOME','DISTINCT','UNIQUE','LIMIT',
+  'CONNECT','PRIOR','START','WITH','USING','LATERAL','GROUP','ORDER','INNER','LEFT','RIGHT','FULL','CROSS','OUTER','NATURAL',
+  'ASC','DESC','NULLS','OFFSET','FETCH','PARTITION','ESCAPE','OF','PIVOT','UNPIVOT','MODEL'] $$;
+
+CREATE FUNCTION pgmig.ora_word(x text) RETURNS boolean LANGUAGE sql IMMUTABLE AS
+$$ SELECT coalesce(x ~ '^[A-Za-z_"\u0080-\uffff]' AND upper(x) <> ALL (pgmig.ora_kw()), false) $$;
+
+CREATE FUNCTION pgmig.ora_opend(x text) RETURNS boolean LANGUAGE sql IMMUTABLE AS
+$$ SELECT coalesce(x IN (')', '(+)') OR x ~ '^[0-9.'']' AND x <> '.' OR pgmig.ora_word(x), false) $$;
+
+CREATE FUNCTION pgmig.ora_close(t text[], i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE d int := 0; j int;
+BEGIN
+  FOR j IN i .. cardinality(t) LOOP
+    IF t[j] = '(' THEN d := d + 1; ELSIF t[j] = ')' THEN d := d - 1; IF d = 0 THEN RETURN j; END IF; END IF;
+  END LOOP;
+  RAISE EXCEPTION '괄호 짝이 안 맞음';
+END $$;
+
+CREATE FUNCTION pgmig.ora_open(t text[], i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE d int := 0; j int;
+BEGIN
+  FOR j IN REVERSE i .. 1 LOOP
+    IF t[j] = ')' THEN d := d + 1; ELSIF t[j] = '(' THEN d := d - 1; IF d = 0 THEN RETURN j; END IF; END IF;
+  END LOOP;
+  RAISE EXCEPTION '괄호 짝이 안 맞음';
+END $$;
+
+-- i 에서 시작하는 피연산자 하나의 끝 위치
+CREATE FUNCTION pgmig.ora_rprim(t text[], i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  e int := i;
+  d int := 0;
+  u text := upper(t[i]);
+BEGIN
+  IF t[i] IN ('-', '+') THEN RETURN pgmig.ora_rprim(t, i + 1); END IF;
+  IF t[i] = '(' THEN e := pgmig.ora_close(t, i);
+  ELSIF u = 'CASE' THEN
+    LOOP
+      IF upper(t[e]) = 'CASE' THEN d := d + 1; ELSIF upper(t[e]) = 'END' THEN d := d - 1; EXIT WHEN d = 0; END IF;
+      e := e + 1;
+      IF e > cardinality(t) THEN RAISE EXCEPTION 'CASE 의 END 가 없음'; END IF;
+    END LOOP;
+  ELSIF u IN ('DATE', 'TIMESTAMP', 'INTERVAL') AND t[i + 1] LIKE '''%' THEN
+    e := i + 1;
+    IF u = 'INTERVAL' THEN
+      WHILE upper(t[e + 1]) IN ('YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'TO') LOOP
+        e := e + 1;
+        IF t[e + 1] = '(' THEN e := pgmig.ora_close(t, e + 1); END IF;
+      END LOOP;
+    END IF;
+  ELSIF pgmig.ora_word(t[i]) THEN
+    WHILE t[e + 1] = '.' LOOP e := e + 2; END LOOP;
+    IF t[e + 1] = '(' THEN
+      e := pgmig.ora_close(t, e + 1);
+      IF upper(t[e + 1]) = 'WITHIN' AND t[e + 3] = '(' THEN e := pgmig.ora_close(t, e + 3); END IF;
+      IF upper(t[e + 1]) = 'OVER' AND t[e + 2] = '(' THEN e := pgmig.ora_close(t, e + 2); END IF;
+    END IF;
+  END IF;
+  WHILE t[e + 1] = '::' LOOP
+    e := e + 2;
+    IF t[e + 1] = '(' THEN e := pgmig.ora_close(t, e + 1); END IF;
+  END LOOP;
+  IF t[e + 1] = '(+)' THEN e := e + 1; END IF;
+  RETURN e;
+END $$;
+
+-- i 에서 끝나는 피연산자 하나의 시작 위치
+CREATE FUNCTION pgmig.ora_lprim(t text[], i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  o int;
+  d int := 0;
+BEGIN
+  IF t[i] = '(+)' THEN RETURN pgmig.ora_lprim(t, i - 1); END IF;
+  IF t[i] = ')' THEN
+    o := pgmig.ora_open(t, i);
+    IF t[o - 2] = '::' THEN RETURN pgmig.ora_lprim(t, o - 3); END IF;
+    IF upper(t[o - 1]) = 'OVER' THEN RETURN pgmig.ora_lprim(t, o - 2); END IF;
+    IF upper(t[o - 1]) = 'GROUP' AND upper(t[o - 2]) = 'WITHIN' THEN RETURN pgmig.ora_lprim(t, o - 3); END IF;
+    IF NOT pgmig.ora_word(t[o - 1]) THEN RETURN o; END IF;
+    o := o - 1;
+    WHILE t[o - 1] = '.' LOOP o := o - 2; END LOOP;
+    RETURN o;
+  END IF;
+  IF upper(t[i]) = 'END' THEN
+    FOR o IN REVERSE i .. 1 LOOP
+      IF upper(t[o]) = 'END' THEN d := d + 1; ELSIF upper(t[o]) = 'CASE' THEN d := d - 1; IF d = 0 THEN RETURN o; END IF; END IF;
+    END LOOP;
+  END IF;
+  IF t[i - 1] = '::' THEN RETURN pgmig.ora_lprim(t, i - 2); END IF;
+  IF t[i] LIKE '''%' AND upper(t[i - 1]) IN ('DATE', 'TIMESTAMP', 'INTERVAL') THEN RETURN i - 1; END IF;
+  IF t[i - 1] LIKE '''%' AND upper(t[i - 2]) = 'INTERVAL' THEN RETURN i - 2; END IF;
+  o := i;
+  WHILE t[o - 1] = '.' LOOP o := o - 2; END LOOP;
+  RETURN o;
+END $$;
+
+-- 곱셈/나눗셈까지 묶은 항
+CREATE FUNCTION pgmig.ora_lterm(t text[], i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE s int := pgmig.ora_lprim(t, i);
+BEGIN
+  WHILE t[s - 1] IN ('*', '/') AND pgmig.ora_opend(t[s - 2]) LOOP s := pgmig.ora_lprim(t, s - 2); END LOOP;
+  RETURN s;
+END $$;
+CREATE FUNCTION pgmig.ora_rterm(t text[], i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE e int := pgmig.ora_rprim(t, i);
+BEGIN
+  WHILE t[e + 1] IN ('*', '/') LOOP e := pgmig.ora_rprim(t, e + 2); END LOOP;
+  RETURN e;
+END $$;
+
+-- 괄호 안을 최상위 콤마로 나눔 (o = 여는 괄호, c = 닫는 괄호)
+CREATE FUNCTION pgmig.ora_args(t text[], o int, c int) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  r text[] := '{}';
+  s int := o + 1;
+  d int := 0;
+  j int;
+BEGIN
+  IF c = o + 1 THEN RETURN r; END IF;
+  FOR j IN o + 1 .. c LOOP
+    IF (t[j] = ',' AND d = 0) OR j = c THEN
+      r := r || array_to_string(t[s : j - 1], ' ');
+      s := j + 1;
+    ELSIF t[j] = '(' THEN d := d + 1;
+    ELSIF t[j] = ')' THEN d := d - 1;
+    END IF;
+  END LOOP;
+  RETURN r;
+END $$;
+
+-- 컬럼 이름 -> 종류. 같은 이름이 여러 테이블에서 다른 종류로 쓰이면 넣지 않음 (모르면 안 바꾸기 위해)
+CREATE FUNCTION pgmig.ora_coltypes() RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+BEGIN
+RETURN (SELECT coalesce(jsonb_object_agg(n, k), '{}') FROM (
+  SELECT lower(column_name) AS n, min(k) AS k FROM (
+    SELECT column_name,
+           CASE WHEN data_type = 'DATE' OR data_type ~ '^TIMESTAMP\(\d\)$' THEN 'date'
+                WHEN data_type = 'NUMBER' AND data_precision IS NOT NULL AND coalesce(data_scale, 0) = 0 THEN 'int'
+                WHEN data_type IN ('NUMBER', 'FLOAT') THEN 'dec'
+                WHEN data_type ~ '^(N?VARCHAR2?|N?CHAR|N?CLOB)$' THEN 'str'
+                ELSE 'etc' END AS k
+      FROM pgmig.oc_columns) a
+   GROUP BY 1 HAVING count(DISTINCT k) = 1) b);
+END $$;
+
+-- 식의 종류: date / int / dec / str / interval / NULL(모름)
+CREATE FUNCTION pgmig.ora_kind(x text, ty jsonb) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  t text[] := pgmig.ora_tok(x);
+  n int := cardinality(t);
+  u text;
+  j int;
+  c text;
+BEGIN
+  WHILE t[1] = '(' AND pgmig.ora_close(t, 1) = n LOOP t := t[2 : n - 1]; n := n - 2; END LOOP;
+  IF n = 0 OR n IS NULL THEN RETURN NULL; END IF;
+  IF t[1] IN ('-', '+') THEN RETURN pgmig.ora_kind(array_to_string(t[2:], ' '), ty); END IF;
+  IF pgmig.ora_rprim(t, 1) <> n THEN
+    IF pgmig.ora_rterm(t, 1) = n AND pgmig.ora_kind(array_to_string(t[: pgmig.ora_rprim(t, 1)], ' '), ty) IN ('int', 'dec') THEN RETURN 'dec'; END IF;
+    RETURN NULL;
+  END IF;
+  -- 마지막 캐스트
+  j := n;
+  IF t[j] = ')' THEN j := pgmig.ora_open(t, j) - 1; END IF;
+  IF t[j - 1] = '::' THEN
+    c := lower(t[j]);
+    RETURN CASE WHEN c = 'timestamp' THEN 'date' WHEN c = 'interval' THEN 'interval' WHEN c = 'numeric' THEN 'dec'
+                WHEN c IN ('text', 'varchar', 'char') THEN 'str' WHEN c IN ('int', 'bigint') THEN 'int' END;
+  END IF;
+  u := upper(t[1]);
+  IF t[1] LIKE '''%' THEN RETURN 'str'; END IF;
+  IF t[1] ~ '^[0-9.]' THEN RETURN CASE WHEN t[1] ~ '^\d+$' THEN 'int' ELSE 'dec' END; END IF;
+  IF u IN ('LOCALTIMESTAMP', 'CURRENT_TIMESTAMP') OR (u IN ('DATE', 'TIMESTAMP') AND t[2] LIKE '''%') THEN RETURN 'date'; END IF;
+  IF u = 'INTERVAL' THEN RETURN 'interval'; END IF;
+  IF t[n] = ')' AND t[2] = '(' THEN
+    IF u IN ('COALESCE', 'MAX', 'MIN', 'NULLIF', 'GREATEST', 'LEAST', 'FIRST_VALUE', 'LAST_VALUE', 'LAG', 'LEAD', 'SUM', 'ABS', 'MOD') THEN
+      RETURN pgmig.ora_kind((pgmig.ora_args(t, 2, pgmig.ora_close(t, 2)))[1], ty);
+    END IF;
+    RETURN CASE WHEN u IN ('COUNT', 'LENGTH', 'STRPOS', 'OCTET_LENGTH', 'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'SIGN') THEN 'int'
+                WHEN u IN ('AVG', 'EXTRACT') THEN 'dec'
+                WHEN u IN ('TO_CHAR', 'UPPER', 'LOWER', 'SUBSTR', 'TRIM', 'LTRIM', 'RTRIM', 'REPLACE', 'CONCAT', 'LPAD', 'RPAD',
+                           'INITCAP', 'STRING_AGG', 'REGEXP_REPLACE') THEN 'str' END;
+  END IF;
+  IF n % 2 = 1 AND pgmig.ora_word(t[n]) THEN
+    RETURN nullif(ty ->> lower(btrim(t[n], '"')), 'etc');
+  END IF;
+  RETURN NULL;
+END $$;
+
+-- 숫자를 오라클처럼 문자로: 12.50 -> 12.5, 0.5 -> .5   (정수/문자/모르는 것은 그대로 text)
+CREATE FUNCTION pgmig.ora_as_text(x text, ty jsonb) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE k text := pgmig.ora_kind(x, ty);
+BEGIN
+  IF k = 'dec' THEN
+    RETURN format('regexp_replace ( ( trim_scale ( ( %s ) :: numeric ) ) :: text , ''^(-?)0\.'' , ''\1.'' )', x);
+  ELSIF k = 'str' THEN RETURN x;
+  END IF;
+  RETURN format('( %s ) :: text', x);
+END $$;
+
+-- TRUNC(날짜, 형식) 의 형식 -> date_trunc 단위 (NULL = 안 바꿈. DAY/DY/D 는 NLS 에 따라 시작 요일이 다름)
+CREATE FUNCTION pgmig.ora_trunc_unit(f text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+SELECT CASE WHEN f IN ('DD', 'DDD', 'J') THEN 'day' WHEN f IN ('MM', 'MON', 'MONTH', 'RM') THEN 'month'
+            WHEN f IN ('SYYYY', 'YYYY', 'YEAR', 'SYEAR', 'YYY', 'YY', 'Y') THEN 'year' WHEN f = 'Q' THEN 'quarter'
+            WHEN f = 'IW' THEN 'week' WHEN f IN ('HH', 'HH12', 'HH24') THEN 'hour' WHEN f = 'MI' THEN 'minute' END
+$$;
+
+-- 함수 하나 변환. NULL = 안 바꿈.  ctx: view / expr(CHECK, default) / index
+CREATE FUNCTION pgmig.ora_fn(f text, a text[], ty jsonb, ctx text, sch text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  n int := coalesce(cardinality(a), 0);
+  r text;
+  k int;
+  lit text;
+BEGIN
+  CASE f
+  WHEN 'DECODE' THEN
+    IF n < 3 THEN RETURN NULL; END IF;
+    r := '( CASE';
+    k := 2;
+    WHILE k + 1 <= n LOOP
+      r := r || format(' WHEN %s THEN %s',
+             CASE WHEN upper(a[k]) = 'NULL' OR a[k] = '''''' THEN format('( %s ) IS NULL', a[1])
+                  WHEN a[k] ~ '^(''.*''|[-+]? ?[0-9.]+)$' THEN format('( %s ) = %s', a[1], a[k])
+                  ELSE format('( %s ) IS NOT DISTINCT FROM ( %s )', a[1], a[k]) END, a[k + 1]);
+      k := k + 2;
+    END LOOP;
+    IF k = n THEN r := r || ' ELSE ' || a[n]; END IF;
+    RETURN r || ' END )';
+  WHEN 'NVL2' THEN
+    IF n = 3 THEN RETURN format('( CASE WHEN ( %s ) IS NOT NULL THEN %s ELSE %s END )', a[1], a[2], a[3]); END IF;
+  WHEN 'ADD_MONTHS' THEN
+    -- 월말이면 결과도 월말 (오라클 규칙). d + interval '1 month' 만 쓰면 2/28 -> 3/28 이 됨
+    IF n = 2 AND pgmig.ora_kind(a[1], ty) = 'date' THEN
+      RETURN format('( ( CASE WHEN date_trunc ( ''month'' , %1$s ) <> date_trunc ( ''month'' , %1$s + interval ''1 day'' ) '
+                    'THEN date_trunc ( ''month'' , %1$s ) + ( ( %2$s ) + 1 ) * interval ''1 month'' - interval ''1 day'' + ( %1$s - date_trunc ( ''day'' , %1$s ) ) '
+                    'ELSE %1$s + ( %2$s ) * interval ''1 month'' END ) :: timestamp ( 0 ) )', a[1],
+                    CASE WHEN a[2] ~ '^[-+]? ?\d+$' OR pgmig.ora_kind(a[2], ty) = 'int' THEN a[2] ELSE format('trunc ( %s )', a[2]) END);
+    END IF;
+  WHEN 'LAST_DAY' THEN
+    IF n = 1 AND pgmig.ora_kind(a[1], ty) = 'date' THEN
+      RETURN format('( ( date_trunc ( ''month'' , %1$s ) + interval ''1 month'' - interval ''1 day'' + ( %1$s - date_trunc ( ''day'' , %1$s ) ) ) :: timestamp ( 0 ) )', a[1]);
+    END IF;
+  WHEN 'TRUNC' THEN
+    IF pgmig.ora_kind(a[1], ty) = 'date' THEN
+      lit := CASE WHEN n = 1 THEN 'day' WHEN n = 2 AND a[2] ~ '^''.*''$' THEN pgmig.ora_trunc_unit(upper(btrim(a[2], ''''))) END;
+      IF lit IS NOT NULL THEN RETURN format('( ( date_trunc ( %L , %s ) ) :: timestamp ( 0 ) )', lit, a[1]); END IF;
+    END IF;
+  WHEN 'INSTR' THEN
+    IF n = 2 OR (n = 3 AND a[3] = '1') OR (n = 4 AND a[3] = '1' AND a[4] = '1') THEN RETURN format('strpos ( %s , %s )', a[1], a[2]); END IF;
+  WHEN 'SUBSTR' THEN
+    IF n NOT IN (2, 3) THEN RETURN NULL; END IF;
+    IF a[2] ~ '^- ?\d+$' THEN                          -- 뒤에서부터. PostgreSQL substr 은 음수 뜻이 다름
+      lit := regexp_replace(a[2], '\D', '', 'g');
+      RETURN format('( CASE WHEN length ( %1$s ) >= %2$s THEN %3$s END )', a[1], lit,
+               CASE WHEN n = 2 THEN format('right ( %s , %s )', a[1], lit)
+                    ELSE format('substr ( right ( %s , %s ) , 1 , %s )', a[1], lit, a[3]) END);
+    ELSIF a[2] ~ '^\d+$' OR pgmig.ora_kind(a[2], ty) = 'int' THEN
+      r := format('substr ( %s , %s%s )', a[1], CASE WHEN a[2] = '0' THEN '1' ELSE a[2] END, CASE WHEN n = 3 THEN ' , ' || a[3] ELSE '' END);
+      -- 오라클은 빈 결과가 NULL. 인덱스 식은 조회 조건과 모양이 같아야 해서 감싸지 않음
+      RETURN CASE WHEN ctx = 'view' THEN format('nullif ( %s , '''' )', r) ELSE r END;
+    END IF;
+  WHEN 'REPLACE' THEN
+    -- 오라클: 3번째가 없거나 NULL 이면 지움 / PostgreSQL: NULL 이면 결과가 NULL
+    IF n = 2 OR (n = 3 AND (upper(a[3]) = 'NULL' OR a[3] = '''''')) THEN r := format('replace ( %s , %s , '''' )', a[1], a[2]);
+    ELSIF n = 3 THEN r := format('replace ( %s , %s , %s )', a[1], a[2], a[3]);
+    ELSE RETURN NULL; END IF;
+    RETURN CASE WHEN ctx = 'view' THEN format('nullif ( %s , '''' )', r) ELSE r END;
+  WHEN 'TRIM', 'LTRIM', 'RTRIM' THEN
+    IF ctx = 'view' THEN RETURN format('nullif ( %s ( %s ) , '''' )', lower(f), array_to_string(a, ' , ')); END IF;
+  WHEN 'CONCAT' THEN
+    IF ctx = 'view' AND n = 2 THEN RETURN format('nullif ( concat ( %s , %s ) , '''' )', pgmig.ora_as_text(a[1], ty), pgmig.ora_as_text(a[2], ty)); END IF;
+  WHEN 'LPAD', 'RPAD' THEN
+    IF n IN (2, 3) THEN
+      RETURN format('%s ( %s , %s )', lower(f), pgmig.ora_as_text(a[1], ty), array_to_string(a[2:], ' , '));
+    END IF;
+  WHEN 'LENGTHB' THEN
+    IF n = 1 THEN RETURN format('octet_length ( %s )', a[1]); END IF;
+  WHEN 'GREATEST', 'LEAST' THEN
+    -- 오라클은 하나라도 NULL 이면 NULL, PostgreSQL 은 NULL 을 무시
+    SELECT string_agg(format('( %s ) IS NULL', x), ' OR ') INTO lit FROM unnest(a) x WHERE x !~ '^(''.*''|[0-9.]+)$';
+    r := format('%s ( %s )', lower(f), array_to_string(a, ' , '));
+    IF lit IS NOT NULL THEN r := format('CASE WHEN %s THEN NULL ELSE %s END', lit, r); END IF;
+    RETURN CASE WHEN pgmig.ora_kind(a[1], ty) = 'date' THEN format('( ( %s ) :: timestamp )', r) ELSE format('( %s )', r) END;
+  WHEN 'TO_NUMBER' THEN
+    IF n = 1 THEN RETURN format('( ( %s ) :: numeric )', a[1]); END IF;
+  WHEN 'TO_CHAR' THEN
+    IF n = 1 AND pgmig.ora_kind(a[1], ty) IN ('int', 'dec', 'str') THEN RETURN format('( %s )', pgmig.ora_as_text(a[1], ty)); END IF;
+    IF n = 2 AND ctx = 'index' AND pgmig.ora_kind(a[1], ty) = 'date' THEN
+      RETURN format('%s . ora_to_char ( %s , %s )', quote_ident(sch), a[1], a[2]);
+    END IF;
+  WHEN 'TO_DATE', 'TO_TIMESTAMP' THEN
+    -- PostgreSQL to_date 는 시분초를 버리므로 to_timestamp 로. RR 과 형식 없는 것은 결과가 달라질 수 있어 일부러 실패시킴
+    IF n >= 2 AND a[2] ~ '^''.*''$' AND upper(a[2]) !~ '(^|[^R])RR([^R]|$)' THEN
+      RETURN format('( ( to_timestamp ( %s , %s ) ) :: timestamp%s )', a[1],
+                    regexp_replace(a[2], 'S?YYYY|RRRR', 'YYYY', 'gi'), CASE WHEN f = 'TO_DATE' THEN ' ( 0 )' ELSE '' END);
+    END IF;
+    RETURN format('oracle_%s_nls_or_rr ( %s )', lower(f), array_to_string(a, ' , '));
+  WHEN 'NUMTODSINTERVAL', 'NUMTOYMINTERVAL' THEN
+    IF n = 2 AND a[2] ~ '^''[A-Za-z]+''$' THEN RETURN format('( ( ( %s ) * interval %L ) :: interval )', a[1], '1 ' || lower(btrim(a[2], ''''))); END IF;
+  WHEN 'SYS_GUID' THEN RETURN 'decode ( replace ( ( gen_random_uuid ( ) ) :: text , ''-'' , '''' ) , ''hex'' )';
+  WHEN 'BITAND' THEN
+    IF n = 2 THEN RETURN format('( ( %s ) :: bigint & ( %s ) :: bigint )', a[1], a[2]); END IF;
+  WHEN 'CAST' THEN
+    IF n = 1 THEN
+      r := upper(substring(a[1] FROM '\s[Aa][Ss]\s+((?:[A-Za-z0-9]+)(?:\s*\([^()]*\))?)$'));
+      lit := regexp_replace(a[1], '\s[Aa][Ss]\s+(?:[A-Za-z0-9]+)(?:\s*\([^()]*\))?$', '');
+      r := CASE WHEN r = 'DATE' THEN 'timestamp ( 0 )' WHEN r IN ('INTEGER', 'INT', 'SMALLINT') THEN 'numeric ( 38 )'
+                WHEN r ~ '^NUMBER' THEN regexp_replace(r, '^NUMBER', 'numeric')
+                WHEN r ~ '^N?VARCHAR2' THEN regexp_replace(regexp_replace(r, '^N?VARCHAR2', 'varchar'), ' (CHAR|BYTE) ?\)', ' )')
+                WHEN r IN ('CLOB', 'NCLOB') THEN 'text' WHEN r = 'BINARY_DOUBLE' THEN 'float8' WHEN r = 'BINARY_FLOAT' THEN 'float4' END;
+      IF r IS NOT NULL THEN RETURN format('( ( %s ) :: %s )', lit, r); END IF;
+    END IF;
+  ELSE NULL;
+  END CASE;
+  RETURN NULL;
+END $$;
+
+-- 조회 블록의 절 위치. b = SELECT 위치
+CREATE FUNCTION pgmig.ora_block(t text[], b int, OUT e int, OUT p_from int, OUT p_where int, OUT p_tail int, OUT setop boolean)
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  d int := 0;
+  j int;
+  u text;
+BEGIN
+  setop := upper(coalesce(t[b - 1], '')) IN ('UNION', 'ALL', 'INTERSECT', 'EXCEPT', 'MINUS');
+  e := cardinality(t);
+  FOR j IN b + 1 .. cardinality(t) LOOP
+    u := upper(t[j]);
+    IF u = '(' THEN d := d + 1;
+    ELSIF u = ')' THEN d := d - 1; IF d < 0 THEN e := j - 1; EXIT; END IF;
+    ELSIF d = 0 THEN
+      IF u IN ('UNION', 'INTERSECT', 'EXCEPT', 'MINUS') THEN setop := true; e := j - 1; EXIT;
+      ELSIF u = 'FROM' AND p_from IS NULL THEN p_from := j;
+      ELSIF u = 'WHERE' AND p_from IS NOT NULL AND p_where IS NULL THEN p_where := j;
+      ELSIF u IN ('GROUP', 'HAVING', 'ORDER', 'CONNECT', 'START', 'FETCH', 'LIMIT', 'FOR', 'WITH', 'MODEL', 'PIVOT', 'UNPIVOT')
+            AND p_from IS NOT NULL AND p_tail IS NULL THEN p_tail := j;
+      END IF;
+    END IF;
+  END LOOP;
+END $$;
+
+-- 범위 [s, e] 를 최상위 구분자(콤마 또는 AND)로 나눔. AND 로 나눌 때 최상위 OR 가 있으면 NULL
+CREATE FUNCTION pgmig.ora_parts(t text[], s int, e int, sep text) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  r text[] := '{}';
+  b int := s;
+  d int := 0;
+  btw int := 0;
+  u text;
+  j int;
+BEGIN
+  FOR j IN s .. e LOOP
+    u := upper(t[j]);
+    IF u IN ('(', 'CASE') THEN d := d + 1;
+    ELSIF u IN (')', 'END') THEN d := d - 1;
+    ELSIF d = 0 AND u = 'BETWEEN' THEN btw := btw + 1;
+    ELSIF d = 0 AND u = 'OR' AND sep = 'AND' THEN RETURN NULL;
+    ELSIF d = 0 AND u = sep THEN
+      IF sep = 'AND' AND btw > 0 THEN btw := btw - 1;
+      ELSE r := r || array_to_string(t[b : j - 1], ' '); b := j + 1; END IF;
+    END IF;
+  END LOOP;
+  RETURN r || array_to_string(t[b : e], ' ');
+END $$;
+
+-- (+) 외부조인 -> LEFT JOIN. 모양이 단순하지 않으면 그대로 둠
+CREATE FUNCTION pgmig.ora_outer_join(t text[], b int) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  k       record;
+  items   text[];
+  al      text[] := '{}';
+  conj    text[];
+  stay    text[] := '{}';
+  ont     text[];             -- 별칭별 ON 조건
+  done    text[] := '{}';
+  outs    text[] := '{}';
+  x       text;
+  x2      text;
+  tk      text[];
+  o       text;
+  i       int;
+  j       int;
+  moved   boolean;
+  f       text;
+  ok      boolean;
+  reorder boolean := false;
+BEGIN
+  SELECT * INTO k FROM pgmig.ora_block(t, b);
+  IF k.p_from IS NULL OR k.p_where IS NULL OR NOT ('(+)' = ANY (t[k.p_where : coalesce(k.p_tail - 1, k.e)])) THEN RETURN t; END IF;
+  items := pgmig.ora_parts(t, k.p_from + 1, k.p_where - 1, ',');
+  FOREACH x IN ARRAY items LOOP
+    tk := pgmig.ora_tok(x);
+    IF 'JOIN' = ANY (SELECT upper(v) FROM unnest(tk) v) AND tk[1] <> '(' THEN RETURN t; END IF;
+    o := tk[cardinality(tk)];
+    IF NOT pgmig.ora_word(o) THEN RETURN t; END IF;
+    al := al || lower(btrim(o, '"'));
+  END LOOP;
+  IF (SELECT count(DISTINCT v) FROM unnest(al) v) <> cardinality(al) THEN RETURN t; END IF;
+  conj := pgmig.ora_parts(t, k.p_where + 1, coalesce(k.p_tail - 1, k.e), 'AND');
+  IF conj IS NULL THEN RETURN t; END IF;
+  ont := array_fill(NULL::text, ARRAY[cardinality(al)]);
+  FOREACH x IN ARRAY conj LOOP
+    tk := pgmig.ora_tok(x);
+    IF NOT ('(+)' = ANY (tk)) THEN stay := stay || x; CONTINUE; END IF;
+    o := NULL;
+    FOR i IN 1 .. cardinality(tk) LOOP
+      IF tk[i] = '(+)' THEN
+        IF tk[i - 2] IS DISTINCT FROM '.' THEN RETURN t; END IF;
+        x2 := lower(btrim(tk[i - 3], '"'));
+        IF o IS NOT NULL AND o <> x2 THEN RETURN t; END IF;
+        o := x2;
+      END IF;
+    END LOOP;
+    j := array_position(al, o);
+    IF j IS NULL THEN RETURN t; END IF;
+    ont[j] := concat_ws(' AND ', ont[j], array_to_string(array_remove(tk, '(+)'), ' '));
+    IF NOT (o = ANY (outs)) THEN outs := outs || o; END IF;
+  END LOOP;
+  FOR i IN 1 .. cardinality(al) LOOP
+    IF NOT (al[i] = ANY (outs)) THEN
+      f := CASE WHEN f IS NULL THEN items[i] ELSE f || ' CROSS JOIN ' || items[i] END;
+      done := done || al[i];
+    END IF;
+  END LOOP;
+  IF f IS NULL THEN RETURN t; END IF;
+  LOOP
+    moved := false;
+    FOR i IN 1 .. cardinality(al) LOOP
+      CONTINUE WHEN al[i] = ANY (done);
+      tk := pgmig.ora_tok(ont[i]);
+      ok := true;
+      FOR j IN 2 .. cardinality(tk) LOOP
+        IF tk[j] = '.' THEN
+          x2 := lower(btrim(tk[j - 1], '"'));
+          IF x2 <> al[i] AND x2 = ANY (al) AND NOT (x2 = ANY (done)) THEN ok := false; END IF;
+        END IF;
+      END LOOP;
+      IF ok THEN
+        f := f || ' LEFT JOIN ' || items[i] || ' ON ' || ont[i];
+        done := done || al[i];
+        moved := true;
+      END IF;
+    END LOOP;
+    EXIT WHEN NOT moved;
+  END LOOP;
+  IF cardinality(done) <> cardinality(al) THEN RETURN t; END IF;
+  -- SELECT * 이면 컬럼 순서가 FROM 순서를 따르므로 순서가 바뀌면 안 됨
+  IF done <> al AND EXISTS (SELECT FROM generate_series(b, k.p_from) g WHERE t[g] = '*' AND upper(t[g - 1]) IN ('SELECT', ',')) THEN RETURN t; END IF;
+  RETURN t[: k.p_from] || pgmig.ora_tok(f)
+         || CASE WHEN cardinality(stay) > 0 THEN ARRAY['WHERE'] || pgmig.ora_tok(array_to_string(stay, ' AND ')) ELSE '{}' END
+         || coalesce(t[coalesce(k.p_tail, k.e + 1) :], '{}');
+END $$;
+
+-- WHERE ROWNUM <= n -> LIMIT n, SELECT 목록의 ROWNUM -> row_number() OVER ()
+--   ROWNUM 은 정렬/집계 전에 매겨지므로 같은 블록에 ORDER BY, GROUP BY, 집계, DISTINCT 가 있으면 그대로 둠
+CREATE FUNCTION pgmig.ora_rownum(t text[], b int) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  k     record;
+  conj  text[];
+  stay  text[] := '{}';
+  x     text;
+  m     text[];
+  lim   numeric;
+  j     int;
+  d     int := 0;
+  sel   text[];
+  n     text;
+BEGIN
+  SELECT * INTO k FROM pgmig.ora_block(t, b);
+  IF k.p_from IS NULL THEN RETURN t; END IF;
+  FOR j IN b .. k.e LOOP
+    IF t[j] = '(' THEN d := d + 1; ELSIF t[j] = ')' THEN d := d - 1;
+    ELSIF d = 0 AND upper(t[j]) = 'ROWNUM' THEN n := 'y'; END IF;
+  END LOOP;
+  IF n IS NULL THEN RETURN t; END IF;
+  sel := t[b + 1 : k.p_from - 1];
+  IF k.setop OR k.p_tail IS NOT NULL OR upper(sel[1]) IN ('DISTINCT', 'UNIQUE')
+     OR EXISTS (SELECT FROM unnest(sel) WITH ORDINALITY u(v, o)
+                 WHERE upper(v) IN ('COUNT', 'SUM', 'MIN', 'MAX', 'AVG', 'LISTAGG', 'STRING_AGG', 'STDDEV', 'VARIANCE', 'OVER') AND
+                       (sel[o + 1] = '(')) THEN RETURN t; END IF;
+  IF k.p_where IS NOT NULL THEN
+    conj := pgmig.ora_parts(t, k.p_where + 1, k.e, 'AND');
+    IF conj IS NULL THEN RETURN t; END IF;
+    FOREACH x IN ARRAY conj LOOP
+      m := regexp_match(x, '^ROWNUM (<=|<|=) (\d+)$', 'i');
+      IF m IS NULL THEN
+        IF x ~* '\mROWNUM\M' THEN RETURN t; END IF;
+        stay := stay || x;
+      ELSIF m[1] = '=' AND m[2] <> '1' THEN RETURN t;
+      ELSE lim := least(lim, m[2]::numeric - CASE WHEN m[1] = '<' THEN 1 ELSE 0 END);
+      END IF;
+    END LOOP;
+  END IF;
+  d := 0;
+  FOR j IN 1 .. coalesce(cardinality(sel), 0) LOOP
+    IF sel[j] = '(' THEN d := d + 1; ELSIF sel[j] = ')' THEN d := d - 1; END IF;
+    IF d = 0 AND upper(sel[j]) = 'ROWNUM' THEN
+      sel[j] := 'row_number ( ) OVER ( )' || CASE WHEN sel[j + 1] IS NULL OR sel[j + 1] = ',' THEN ' AS ROWNUM' ELSE '' END;
+    END IF;
+  END LOOP;
+  RETURN t[: b] || pgmig.ora_tok(array_to_string(sel, ' ')) || t[k.p_from : coalesce(k.p_where - 1, k.e)]
+         || CASE WHEN cardinality(stay) > 0 THEN ARRAY['WHERE'] || pgmig.ora_tok(array_to_string(stay, ' AND ')) ELSE '{}' END
+         || CASE WHEN lim IS NOT NULL THEN ARRAY['LIMIT', greatest(lim, 0)::text] ELSE '{}' END
+         || coalesce(t[k.e + 1 :], '{}');
+END $$;
+
+-- 전체 변환. ctx: view / expr / index
+CREATE FUNCTION pgmig.ora_conv(s text, ctx text, ty jsonb DEFAULT '{}', sch text DEFAULT NULL) RETURNS text
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  t  text[];
+  i  int;
+  j  int;
+  c  int;
+  a  text[];
+  r  text;
+  l  int;
+  e  int;
+  kl text;
+  kr text;
+  n  int := 0;
+  x  text;
+  y  text;
+BEGIN
+  IF s IS NULL THEN RETURN NULL; END IF;
+  t := pgmig.ora_tok(s);
+
+  -- 1. 단순 치환
+  FOR i IN 1 .. coalesce(cardinality(t), 0) LOOP
+    IF ctx = 'view' AND t[i] = '''''' THEN t[i] := 'NULL';                                   -- 오라클의 '' 는 NULL
+    ELSIF upper(t[i]) = 'DATE' AND t[i + 1] LIKE '''%' THEN t[i] := 'TIMESTAMP';             -- DATE 는 시분초가 있는 타입
+    ELSIF upper(t[i]) = 'UNIQUE' AND upper(t[i - 1]) = 'SELECT' THEN t[i] := 'DISTINCT';
+    END IF;
+  END LOOP;
+
+  -- 2. 조회 블록: (+), ROWNUM (안쪽부터)
+  IF ctx = 'view' THEN
+    FOR i IN REVERSE cardinality(t) .. 1 LOOP
+      IF upper(t[i]) = 'SELECT' THEN
+        t := pgmig.ora_outer_join(t, i);
+        t := pgmig.ora_rownum(t, i);
+      END IF;
+    END LOOP;
+  END IF;
+
+  -- 3. 함수 (안쪽부터)
+  FOR i IN REVERSE cardinality(t) .. 1 LOOP
+    CONTINUE WHEN t[i + 1] IS DISTINCT FROM '(' OR NOT pgmig.ora_word(t[i]) OR t[i - 1] = '.' OR t[i] LIKE '"%';
+    c := pgmig.ora_close(t, i + 1);
+    a := pgmig.ora_args(t, i + 1, c);
+    IF upper(t[i]) = 'LISTAGG' THEN
+      CONTINUE WHEN upper(coalesce(t[c + 1], '')) <> 'WITHIN' OR t[c + 3] IS DISTINCT FROM '(';
+      e := pgmig.ora_close(t, c + 3);
+      CONTINUE WHEN upper(coalesce(t[e + 1], '')) = 'OVER';
+      x := regexp_replace(a[1], '^DISTINCT ', '', 'i');
+      y := regexp_replace(coalesce(a[2], 'NULL'), ' ON OVERFLOW .*$', '', 'i');
+      r := format('string_agg ( %s%s , %s %s )', CASE WHEN x <> a[1] THEN 'DISTINCT ' ELSE '' END,
+                  pgmig.ora_as_text(x, ty), y, array_to_string(t[c + 4 : e - 1], ' '));
+      c := e;
+    ELSE
+      r := pgmig.ora_fn(upper(t[i]), a, ty, ctx, sch);
+    END IF;
+    IF r IS NOT NULL THEN t := t[: i - 1] || pgmig.ora_tok(r) || coalesce(t[c + 1 :], '{}'); END IF;
+  END LOOP;
+
+  -- 4. 나눗셈: 오라클 1/2 = 0.5, PostgreSQL 정수끼리는 0
+  i := 1;
+  WHILE i <= cardinality(t) LOOP
+    IF t[i] = '/' AND pgmig.ora_opend(t[i - 1]) THEN
+      e := pgmig.ora_rprim(t, i + 1);
+      IF NOT (t[i + 1] ~ '\.' OR (t[e - 1] = '::' AND t[e] = 'numeric')) THEN
+        t := t[: i] || ARRAY['('] || t[i + 1 : e] || ARRAY[')', '::', 'numeric'] || coalesce(t[e + 1 :], '{}');
+      END IF;
+    END IF;
+    i := i + 1;
+  END LOOP;
+
+  -- 5. 날짜 +- 숫자, 날짜 - 날짜 (왼쪽부터)
+  i := 1;
+  WHILE i <= cardinality(t) LOOP
+    IF t[i] IN ('+', '-') AND pgmig.ora_opend(t[i - 1]) AND t[i + 1] IS NOT NULL THEN
+      l := pgmig.ora_lterm(t, i - 1);
+      e := pgmig.ora_rterm(t, i + 1);
+      x := array_to_string(t[l : i - 1], ' ');
+      y := array_to_string(t[i + 1 : e], ' ');
+      kl := pgmig.ora_kind(x, ty);
+      kr := pgmig.ora_kind(y, ty);
+      r := NULL;
+      IF kl = 'date' AND kr = 'date' AND t[i] = '-' THEN
+        r := format('( extract ( epoch FROM %s - %s ) / 86400.0 )', x, y);
+      ELSIF kl = 'date' AND y !~* 'interval' AND coalesce(kr, 'num') IN ('int', 'dec', 'num')
+            AND (kr IS NOT NULL OR y ~ '^\(? ?[0-9.]') THEN
+        r := format('( ( %s %s ( %s ) * interval ''1 day'' ) :: timestamp ( 0 ) )', x, t[i], y);
+      ELSIF kr = 'date' AND kl IN ('int', 'dec') AND t[i] = '+' THEN
+        r := format('( ( %s + ( %s ) * interval ''1 day'' ) :: timestamp ( 0 ) )', y, x);
+      END IF;
+      IF r IS NOT NULL THEN
+        a := pgmig.ora_tok(r);
+        t := t[: l - 1] || a || coalesce(t[e + 1 :], '{}');
+        i := l + cardinality(a) - 1;
+      END IF;
+    END IF;
+    i := i + 1;
+  END LOOP;
+
+  -- 6. || : 오라클은 NULL 을 빈 문자열로 봄
+  i := 1;
+  WHILE i <= cardinality(t) LOOP
+    IF t[i] = '||' AND pgmig.ora_opend(t[i - 1]) THEN
+      l := pgmig.ora_lterm(t, i - 1);
+      IF t[l - 1] IN ('+', '-') THEN i := i + 1; CONTINUE; END IF;
+      a := ARRAY[array_to_string(t[l : i - 1], ' ')];
+      e := i - 1;
+      WHILE t[e + 1] = '||' LOOP
+        j := e + 2;
+        e := pgmig.ora_rterm(t, j);
+        a := a || array_to_string(t[j : e], ' ');
+      END LOOP;
+      SELECT string_agg(CASE WHEN v LIKE '''%' THEN v
+                             WHEN ctx = 'view' THEN pgmig.ora_as_text(v, ty)
+                             ELSE format('coalesce ( %s , '''' )', pgmig.ora_as_text(v, ty)) END,
+                        CASE WHEN ctx = 'view' THEN ' , ' ELSE ' || ' END ORDER BY o)
+        INTO r FROM unnest(a) WITH ORDINALITY u(v, o);
+      r := CASE WHEN ctx = 'view' THEN format('nullif ( concat ( %s ) , '''' )', r) ELSE format('nullif ( %s , '''' )', r) END;
+      a := pgmig.ora_tok(r);
+      t := t[: l - 1] || a || coalesce(t[e + 1 :], '{}');
+      i := l + cardinality(a) - 1;
+    END IF;
+    i := i + 1;
+  END LOOP;
+
+  -- 7. FROM (SELECT ...) 에 별칭이 없으면 붙임 (PostgreSQL 15 이하는 필수)
+  IF ctx = 'view' THEN
+    i := 1;
+    WHILE i <= cardinality(t) LOOP
+      IF t[i] = '(' AND upper(t[i + 1]) IN ('SELECT', 'WITH') AND upper(coalesce(t[i - 1], '')) IN ('FROM', 'JOIN') THEN
+        c := pgmig.ora_close(t, i);
+        IF NOT pgmig.ora_word(coalesce(t[c + 1], ')')) AND upper(coalesce(t[c + 1], '')) NOT IN ('AS', 'PIVOT', 'UNPIVOT', 'MODEL') THEN
+          n := n + 1;
+          t := t[: c] || ARRAY['AS', 'pgmig_sq' || n] || coalesce(t[c + 1 :], '{}');
+        END IF;
+      END IF;
+      i := i + 1;
+    END LOOP;
+  END IF;
+  RETURN pgmig.ora_untok(t);
+END $$;
+
+-- 변환 중 문제가 생기면 원문 그대로 (생성 단계에서 실패 -> 수동 가이드)
+CREATE FUNCTION pgmig.ora_sql(s text, ctx text, sch text DEFAULT NULL) RETURNS text LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  RETURN pgmig.ora_conv(s, ctx, coalesce((SELECT types FROM pgmig.oc_coltypes), '{}'), sch);
+EXCEPTION WHEN OTHERS THEN RETURN s;
+END $$;
+
 -- default 값: NULL/빈값은 없음으로, 나머지는 변환해서 생성 시도 (실패하면 리포트에 가이드)
 CREATE FUNCTION pgmig.ora_default(d text, p_owner text) RETURNS text
 LANGUAGE sql STABLE AS $$
 SELECT CASE
   WHEN d IS NULL OR btrim(d) = '' OR upper(btrim(d)) = 'NULL' THEN NULL
   WHEN btrim(d) = ''''''                           THEN NULL   -- 오라클의 '' 는 NULL
-  ELSE pgmig.ora_expr(btrim(d), p_owner) END
+  ELSE pgmig.ora_sql(pgmig.ora_expr(btrim(d), p_owner), 'expr') END
 $$;
 
 -- 뷰 원문 -> PostgreSQL
@@ -112,7 +850,7 @@ BEGIN
   s := pgmig.ora_outside(s, '\mminus\M', 'EXCEPT', 'gi');
   s := pgmig.ora_outside(s, '\s+with\s+read\s+only(\s+constraint\s+"?[\w$#]+"?)?\s*$', '', 'i');
   s := pgmig.ora_outside(s, '(\s+with\s+check\s+option)\s+constraint\s+"?[\w$#]+"?\s*$', '\1', 'i');
-  RETURN btrim(s);
+  RETURN pgmig.ora_sql(btrim(s), 'view');
 END $$;
 
 -- ---------------------------------------------------------------------
@@ -381,6 +1119,31 @@ END $$;
 CREATE FUNCTION pgmig.src_oracle_stage_sql(p_table int) RETURNS text
 LANGUAGE sql AS $$ SELECT pgmig.ora_stage_sql(p_table, 't' || p_table, NULL) $$;
 
+-- viewcheck: 오라클 뷰를 그대로 읽는 foreign table (이름 v<뷰 id>). 길이/정밀도 제한 없는 타입으로 받음
+CREATE FUNCTION pgmig.src_oracle_view_sql(p_view int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  v    pgmig.views;
+  cols text;
+  sel  text;
+  bad  text;
+  scn  text := pgmig.ora_scn();
+BEGIN
+  SELECT * INTO v FROM pgmig.views WHERE id = p_view;
+  SELECT string_agg(format('%I %s', pgmig.tgt_name(c.column_name),
+                           CASE WHEN ty ~ '^(varchar|char|text)' THEN 'text' WHEN ty ~ '^(smallint|integer|bigint|numeric)' THEN 'numeric' ELSE ty END),
+                    ', ' ORDER BY c.column_id),
+         string_agg(pgmig.ora_q(c.column_name), ', ' ORDER BY c.column_id),
+         string_agg(c.column_name || ' ' || c.data_type, ', ') FILTER (WHERE ty IS NULL)
+    INTO cols, sel, bad
+    FROM (SELECT x.*, pgmig.ora_type(x.data_type, x.char_length::int, x.data_precision::int, x.data_scale::int) ty
+            FROM pgmig.oc_columns x WHERE x.owner = v.src_schema AND x.table_name = v.src_view) c;
+  IF bad IS NOT NULL OR cols IS NULL THEN RAISE EXCEPTION '비교할 수 없는 컬럼 타입: %', coalesce(bad, '컬럼 정보 없음'); END IF;
+  RETURN format('CREATE FOREIGN TABLE pgmig_stage.%I (%s) SERVER pgmig_src OPTIONS (table %L, readonly ''true'', prefetch %L, max_long %L)',
+                'v' || p_view, cols, format('(SELECT %s FROM %s.%s%s)', sel, pgmig.ora_q(v.src_schema), pgmig.ora_q(v.src_view),
+                                            coalesce(' AS OF SCN ' || scn, '')),
+                pgmig.cfg('ora_prefetch', '1000'), pgmig.cfg('ora_max_long', '32767'));
+END $$;
+
 -- DATE 컬럼으로 나눈 청크는 조건을 오라클 쿼리 안에 TO_DATE 로 직접 넣음
 --   oracle_fdw 는 timestamp 조건을 CAST('..' AS TIMESTAMP) 로 보내는데, DATE 컬럼과 비교하면 오라클이 컬럼을 변환해서
 --   인덱스와 파티션 프루닝을 못 씀 -> 청크마다 테이블 전체를 읽음 (실제 19c 에서 확인)
@@ -568,6 +1331,9 @@ BEGIN
     RAISE EXCEPTION '소스에서 테이블을 하나도 못 읽음 (SRC_SCHEMAS 대문자 확인, 접속 유저의 SELECT 권한 확인)';
   END IF;
 
+  DROP TABLE IF EXISTS pgmig.oc_coltypes;
+  CREATE TABLE pgmig.oc_coltypes AS SELECT pgmig.ora_coltypes() AS types;
+
   -- tables (GTT 는 제외)
   INSERT INTO pgmig.tables (src_schema, src_table, tgt_schema, tgt_table, est_rows)
   SELECT owner, table_name, pgmig.tgt_schema(owner), pgmig.tgt_name(table_name), num_rows::bigint
@@ -674,7 +1440,7 @@ BEGIN
 
   -- CHECK ("COL" IS NOT NULL 형태는 NOT NULL 로 이미 반영되므로 제외)
   INSERT INTO pgmig.constraints (table_id, name, ctype, expr, validated, can_defer, init_defer)
-  SELECT t.id, pgmig.tgt_name(c.constraint_name), 'c', pgmig.ora_expr(c.search_condition),
+  SELECT t.id, pgmig.tgt_name(c.constraint_name), 'c', pgmig.ora_sql(pgmig.ora_expr(c.search_condition), 'expr'),
          c.validated = 'VALIDATED', c.deferrable = 'DEFERRABLE', c.deferred = 'DEFERRED'
     FROM pgmig.oc_checks c JOIN pgmig.tables t ON t.src_schema = c.owner AND t.src_table = c.table_name
    WHERE c.status = 'ENABLED' AND c.search_condition IS NOT NULL
@@ -688,7 +1454,7 @@ BEGIN
                              THEN pgmig.tgt_name(substring(btrim(i.column_expression) FROM '^"([^"]+)"$')) END
                    ORDER BY i.position),
          array_agg(CASE WHEN i.column_expression IS NOT NULL AND btrim(i.column_expression) !~ '^"[^"]+"$'
-                        THEN pgmig.ora_expr(btrim(i.column_expression)) END ORDER BY i.position),
+                        THEN pgmig.ora_sql(pgmig.ora_expr(btrim(i.column_expression)), 'index', pgmig.tgt_schema(i.table_owner)) END ORDER BY i.position),
          array_agg(i.descend = 'DESC' ORDER BY i.position)
     FROM pgmig.oc_indexes i JOIN pgmig.tables t ON t.src_schema = i.table_owner AND t.src_table = i.table_name
    GROUP BY t.id, i.index_name;
@@ -698,6 +1464,19 @@ BEGIN
          i.index_type || ' 인덱스 -> btree 로 생성'
     FROM pgmig.oc_indexes i JOIN pgmig.tables t ON t.src_schema = i.table_owner AND t.src_table = i.table_name
    WHERE i.index_type NOT IN ('NORMAL', 'FUNCTION-BASED NORMAL');
+
+  -- TO_CHAR(날짜, 형식) 인덱스: PostgreSQL to_char 는 STABLE 이라 인덱스에 못 씀 -> timestamp 전용 IMMUTABLE 함수
+  INSERT INTO pgmig.helpers (tgt_schema, name, sql)
+  SELECT DISTINCT t.tgt_schema, 'ora_to_char',
+         format('CREATE FUNCTION %I.ora_to_char(timestamp, text) RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $f$ SELECT to_char($1, $2) $f$', t.tgt_schema)
+    FROM pgmig.indexes i JOIN pgmig.tables t ON t.id = i.table_id
+   WHERE t.migrate AND array_to_string(i.exprs, ' ') ~ '\mora_to_char\(';
+  INSERT INTO pgmig.issues (level, object, msg)
+  SELECT 'INFO', t.src_schema || '.' || t.src_table || '.' || i.name,
+         format('TO_CHAR 인덱스 -> %I.ora_to_char() 로 생성. 조회 조건도 같은 함수로 써야 이 인덱스를 탐 ', t.tgt_schema)
+         || '(날짜 범위 조건으로 바꾸고 일반 인덱스를 쓰는 편이 나음)'
+    FROM pgmig.indexes i JOIN pgmig.tables t ON t.id = i.table_id
+   WHERE t.migrate AND array_to_string(i.exprs, ' ') ~ '\mora_to_char\(';
 
   -- 시퀀스 (last_number = 캐시분까지 반영된 다음 값이라 그대로 START 로 써도 중복 없음)
   INSERT INTO pgmig.sequences (src_schema, name, tgt_schema, inc, minv, maxv, startv, cache, cycle)
@@ -728,11 +1507,12 @@ BEGIN
   SELECT 'INFO', v.owner || '.' || v.view_name, 'WITH READ ONLY 뷰 -> 일반 뷰로 생성 (읽기전용 강제는 권한으로)'
     FROM pgmig.oc_views v WHERE v.text ~* 'with\s+read\s+only';
   INSERT INTO pgmig.issues (level, object, msg)
-  SELECT 'WARN', v.owner || '.' || v.view_name,
-         '|| 문자열 연결 사용: 오라클은 ''a'' || NULL = ''a'', PostgreSQL 은 NULL. 생성되더라도 결과가 다를 수 있음 '
-         || '-> NULL 가능 컬럼은 concat() 또는 coalesce(col, '''') 로 감싸기'
-    FROM pgmig.oc_views v
-   WHERE (SELECT string_agg(x, ' ') FROM unnest(string_to_array(v.text, '''')) WITH ORDINALITY u(x, o) WHERE o % 2 = 1) ~ '\|\|';
+  SELECT 'WARN', src_schema || '.' || src_view,
+         '|| 문자열 연결이 변환되지 않고 남음: 오라클은 ''a'' || NULL = ''a'', PostgreSQL 은 NULL -> concat() 또는 coalesce(col, '''') 로 감싸기'
+    FROM pgmig.views WHERE '||' = ANY (pgmig.ora_tok(sql));
+  INSERT INTO pgmig.issues (level, object, msg)
+  SELECT 'INFO', src_schema || '.' || src_view, 'ROWNUM -> LIMIT / row_number(). 정렬이 없으면 어떤 행이 나올지는 오라클에서도 정해져 있지 않음'
+    FROM pgmig.views WHERE 'ROWNUM' = ANY (SELECT upper(x) FROM unnest(pgmig.ora_tok(src_text)) x) AND sql ~ '\m(LIMIT|row_number)\M';
 
   -- 이 툴이 변환하지 않는 객체 (PL/SQL, 트리거 등)
   INSERT INTO pgmig.issues (level, object, msg)
