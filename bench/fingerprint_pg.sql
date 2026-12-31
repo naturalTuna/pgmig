@@ -119,7 +119,7 @@ BEGIN
     INSERT INTO _fp_rows
     SELECT row_number() OVER (), o.col, o.metric, o.val,
            (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a
-             WHERE a.attrelid = format('%I.%I', p_schema, t.tab)::regclass AND a.attname = o.col
+             WHERE a.attrelid = format('%I.%I', p_schema, t.tab)::regclass AND a.attname = o.col::name   -- ::name = 63byte 로 자름 (긴 이름)
                AND a.attnum > 0 AND NOT a.attisdropped)
       FROM bench_fp.ora o WHERE o.tab = t.tab AND (p_owner IS NULL OR o.owner = p_owner);
     FOR r IN SELECT * FROM _fp_rows ORDER BY n LOOP
