@@ -181,7 +181,10 @@ round2() {
   result INFO "ORA_NCHAR=off: 채점기가 찾은 불일치" "$(q "SELECT coalesce(string_agg(col || ':' || metric, ' '), '없음') FROM bench_fp.compare('pgmig_bench', 'PGMIG_BENCH') WHERE tab = 'bench_text' AND status = 'DIFF'")"
 }
 
-for r in "${ROUNDS[@]}"; do "round$r"; done
+# 회차마다 따로 실행 -> 1회차가 중간에 멈춰도 2회차 결과는 볼 수 있음
+for r in "${ROUNDS[@]}"; do
+  ( "round$r"; exit $FAIL ) || { FAIL=1; grep -q "^FAIL | ${r}회차" "$OUT/result.txt" || result FAIL "${r}회차" "중간에 멈춤 (로그의 [중단] 확인)"; }
+done
 sec "결과 ($T)"; cat "$OUT/result.txt"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   { echo "### $T"; echo; echo "| 판정 | 항목 | 내용 |"; echo "|---|---|---|"; sed 's/^/| /; s/$/ |/' "$OUT/result.txt"; } >>"$GITHUB_STEP_SUMMARY"
