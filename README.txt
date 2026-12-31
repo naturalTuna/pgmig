@@ -34,6 +34,7 @@ test/convert/                   오라클 SQL -> PostgreSQL 변환 점검 (변�
 test/oracle/                    실제 오라클로 하는 테스트 (데이터 생성 스크립트, 시나리오, 결과 확인)
                                 -> test/oracle/ROUNDS.txt 부터 읽을 것 (README_TEST.txt 는 1회차 상세)
 test/oracle/ROUNDS.txt          실제 오라클 테스트 3회차 진행법 (round.sh 로 지우고 넣고 확인)
+bench/RESULT_oracle_xe.txt      11g / KO16MSWIN949 / 21c 자동 테스트 결과
 bench/RESULT_oracle19c.txt      실제 오라클 19c 실측 결과 (3회차 전체 + ora2pg 비교)
 test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 속도·정확도 비교
                                 (비교용 데이터, 툴과 무관한 지문 채점기) -> bench/ORACLE_BENCH_GUIDE.txt
@@ -355,6 +356,10 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
                       (확인된 변환: (+) 조인, CONNECT BY PRIOR + LEVEL, PIVOT, DECODE, ROWNUM, LISTAGG, NVL, NVL2, ADD_MONTHS,
                        TRUNC(날짜), MINUS, ||, 스키마/한글 이름)
 
+무료 Oracle XE 로 자동 실행한 것 (Actions 의 oracle-xe, 수동 실행. 상세: bench/RESULT_oracle_xe.txt)
+  - 11g AL32UTF8 / 11g KO16MSWIN949 / 21c KO16MSWIN949 에서 1회차와 2회차(SCALE=1) 이관 -> 채점 불일치 0
+    (TIMESTAMP(9) 반올림과 0x00 제거 외. 11g XE 에 없는 파티션 등은 빠짐)
+
 오라클 없이 돌리는 자동 테스트 (PR 마다 PG 15 ~ 19 에서 전부 실행: .github/workflows/test.yml)
   - test/selftest.sh (postgres_fdw) 74개 항목 통과. 정렬이 바이트 순서와 다른 DB(ICU ko)에서도 한 번 더
       install ~ cleanup 전체 흐름, 병렬 청크 이관, count/full 검증, 누락·변조·초과 탐지,
@@ -376,9 +381,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - PostgreSQL 19 로 실제 오라클 이관 (오라클 없이 되는 테스트 전부와 oracle_fdw 2.9.0 의 PG 쪽 컴파일은 19.0 에서 통과)
   - Instant Client 19 (fdw/download.sh --client 19) 로 구버전 오라클 접속
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
-  - 11g, KO16MSWIN949, 21c: 자동 테스트는 준비됨 (Actions 의 oracle-xe, 수동 실행). 아직 결과 없음
-    XE 는 데이터가 12GB 정도까지고, 11g XE 는 파티션 / 비트맵 인덱스가 없어 그 케이스는 빠짐
-  - 12c / 18c / 23ai, SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
+  - 11g 의 파티션 테이블 (11g XE 에 파티션 기능이 없음)
+  - 12c / 18c / 23ai, SE2, RAC, KO16MSWIN949 외의 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인
     (그때는 ORA 번호가 저장되지 않았음. 지금은 청크 에러에 같이 남음)
