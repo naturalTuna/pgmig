@@ -1,4 +1,4 @@
-pgmig v0.2 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
+pgmig v1.0.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
 =====================================================================
 
 target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
@@ -17,6 +17,7 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 1. 구성
 ---------------------------------------------------------------------
 pgmig.sh                        CLI
+CHANGELOG.txt                   버전별 변경 내역
 conf/pgmig.conf.example         설정 예시
 conf/pgmig.conf.oracle-test     오라클 테스트용 설정
 sql/core.sql                    공통부 (DDL 큐, 청크 태스크, 이관/검증 워커, diff, 수동 가이드)
@@ -325,6 +326,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
   - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
   - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
+  - PL/SQL 원본 추출  2회차 객체 8개 모두 추출, 난이도가 예상값과 같음
   - 문자 PK 분할      대소문자/기호/한글/앞 공백이 섞인 10만 행 -> 2만 행씩 5청크, 전 행 일치, 빠지거나 겹친 행 없음
   - 뷰 변환 + 비교    2회차 데이터: 7개 중 6개 생성(PL/SQL 함수 1개 제외), 6개 모두 일치 (가장 큰 뷰 100만 행)
                       3회차 데이터: 뷰 12개 모두 생성, viewcheck 로 12개 모두 오라클 뷰와 전 행 일치
@@ -350,7 +352,6 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 아직 확인 못 한 것
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
-  - PL/SQL 원본 추출의 실제 오라클 실행
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
 -- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
 -- =====================================================================
--- pgmig core v0.2 : FDW 기반 anyDB -> PostgreSQL 마이그레이션 (소스 종류 무관 공통부)
+-- pgmig core : FDW 기반 anyDB -> PostgreSQL 마이그레이션 (소스 종류 무관 공통부)
 --   pgmig        : 제어 스키마 (카탈로그 사본, DDL 큐, 청크 태스크, 함수)
 --   pgmig_stage  : 소스 테이블을 가리키는 foreign table (t<테이블id>)
 -- 소스별 플러그인(src_<type>.sql)이 구현해야 하는 것:

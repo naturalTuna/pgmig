@@ -3,12 +3,13 @@
 # Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
 # =====================================================================
 # pgmig : FDW 기반 anyDB -> PostgreSQL 마이그레이션 (설치 -> 이관 -> 검증 -> 삭제)
-#   v0.2 소스: oracle (oracle_fdw), postgres (postgres_fdw, selftest 용)
+#   소스: oracle (oracle_fdw), postgres (postgres_fdw, selftest 용)
 #   필요한 것: bash, psql  (target 서버에 해당 FDW 가 설치되어 있어야 함)
 # =====================================================================
 set -euo pipefail
 umask 077   # 리포트 / 수동작업 / 임시 파일은 실행 계정만 읽기 (스키마 구조·오류 메시지 포함)
 
+VERSION=1.0.0
 BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="${PGMIG_CONF:-$BASE/conf/pgmig.conf}"
 
@@ -35,9 +36,10 @@ usage() {
   resolved <id>...   실패한 DDL 을 수동으로 처리했다고 표시 (report 의 [id] 번호)
   report [파일]      전체 리포트 txt + 수동 작업 폴더(<파일>_manual/) 저장
   cleanup [--force]  pgmig 스키마/foreign table/서버/확장 제거 (검증 전부 OK 일 때만, --force 는 무시)
-  run                install(미설치 시) -> analyze -> schema -> data -> index -> verify -> fk -> view -> report
+  run                install(미설치 시) -> analyze -> schema -> data -> index -> verify -> fk -> view -> viewcheck -> report
+  version            버전 출력
 
-권장 순서: install -> analyze -> (report 로 이슈 확인) -> schema -> data -> index -> verify -> fk -> view -> report -> cleanup
+권장 순서: install -> analyze -> (report 로 이슈 확인) -> schema -> data -> index -> verify -> fk -> view -> viewcheck -> report -> cleanup
 
 마감 옵션 (data / verify / repair / sync / run) — 매일 정해진 시간만 이관할 때
   --until HH:MM[:SS] | 'YYYY-MM-DD HH:MM'   이 시각까지 (지난 시각이면 다음 날)     conf: UNTIL
@@ -49,7 +51,7 @@ EOF
 }
 
 [ $# -ge 1 ] || { usage; exit 1; }
-case "$1" in -h|--help|help) usage; exit 0 ;; esac
+case "$1" in -h|--help|help) usage; exit 0 ;; -V|--version|version) echo "pgmig $VERSION"; exit 0 ;; esac
 
 [ -f "$CONF" ] || die "설정 파일 없음: $CONF  (conf/pgmig.conf.example 을 복사해서 작성)"
 # shellcheck disable=SC1090
@@ -476,7 +478,7 @@ cmd_report() {
   need_installed
   local f=${1:-pgmig_report_$(date +%Y%m%d_%H%M%S).txt}
   {
-    echo "pgmig 리포트  $(date '+%Y-%m-%d %H:%M:%S')"
+    echo "pgmig $VERSION 리포트  $(date '+%Y-%m-%d %H:%M:%S')"
     echo "source: $SRC_TYPE / schemas: $(q "SELECT pgmig.cfg('schemas')")   target db: $(q "SELECT current_database()")"
     q "SELECT 'oracle SCN 고정 읽기: ' || pgmig.cfg('ora_scn') WHERE pgmig.cfg('ora_scn') IS NOT NULL"
     echo
