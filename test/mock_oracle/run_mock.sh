@@ -98,7 +98,7 @@ CCOL=$("${P[@]}" -d $DB -At -c "SELECT tgt_col FROM pgmig.columns WHERE src_type
 CSRC=$("${P[@]}" -d $DB -At -c "SELECT src_col FROM pgmig.columns WHERE src_type LIKE 'VARCHAR2%' ORDER BY table_id, pos LIMIT 1")
 chk "문자 PK 범위" "SELECT pgmig.ora_cond($CID, '$CCOL', 900001, 900002, 'text')" "\"$CSRC\" >= 'A-01' AND \"$CSRC\" < 'B_02'"
 chk "문자 PK 청크는 조건을 오라클 쿼리 안에 넣음" \
-    "SELECT pgmig.src_oracle_chunk_sql(jsonb_populate_record(NULL::pgmig.tasks, jsonb_build_object('id', 7, 'table_id', $CID, 'pk_col', '$CCOL', 'split_kind', 'text', 'hi', 900001))) LIKE '%WHERE (\"$CSRC\" < A-01 OR \"$CSRC\" IS NULL))%'" t
+    "SELECT pgmig.src_oracle_chunk_sql(jsonb_populate_record(NULL::pgmig.tasks, jsonb_build_object('id', 7, 'table_id', $CID, 'pk_col', '$CCOL', 'split_kind', 'text', 'hi', 900001))) LIKE '%WHERE (\"$CSRC\" < ''''A-01'''' OR \"$CSRC\" IS NULL))%'" t
 chk "숫자 PK 는 기존과 같음" "SELECT pgmig.ora_cond($TID, 'order_id', 3, NULL, NULL)" "\"ORDER_ID\" >= 3"
 chk "PG 쪽 조건 (stage foreign table 로 push down)" \
     "SELECT pgmig.cond('order_date', 1704067200.5, NULL, 'time')" "order_date >= '2024-01-01 00:00:00.500000+00'"
