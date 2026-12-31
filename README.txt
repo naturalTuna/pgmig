@@ -7,7 +7,8 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
   설치(install) -> 이관(data) -> 검증(verify) -> 삭제(cleanup)
 
 - target PostgreSQL: 15 ~ 19 (EOL 된 14 이하는 테스트하지 않음)
-- 필요한 것: bash, psql 뿐 (python/perl 의존성 없음 -> 폐쇄망에 그대로 반입)
+- 실행에 필요한 것: bash, psql 뿐 (python/perl 의존성 없음 -> 폐쇄망에 그대로 반입)
+  오라클 소스면 PG 서버에 oracle_fdw 도 필요 -> fdw/ 스크립트로 준비 (2장)
 - 로직은 전부 target DB 안의 pgmig 스키마(PL/pgSQL)에 들어감 -> cleanup 하면 같이 사라짐
 - 소스 종류별 차이는 sql/src_<type>.sql 플러그인으로 분리
     oracle   : 실사용 대상 (oracle_fdw). Oracle 19c -> PostgreSQL 18 로 검증 (7장)
@@ -20,7 +21,7 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 pgmig.sh                        CLI
 CHANGELOG.txt                   버전별 변경 내역
 conf/pgmig.conf.example         설정 예시
-conf/pgmig.conf.oracle-test     오라클 테스트용 설정
+conf/pgmig.conf.oracle-test, .bench, .round3   오라클 테스트 1 / 2 / 3회차용 설정
 sql/core.sql                    공통부 (DDL 큐, 청크 태스크, 이관/검증 워커, diff, 수동 가이드)
 sql/src_oracle.sql              Oracle 플러그인 (딕셔너리 수집, 타입/식/파티션/뷰 변환)
 sql/src_postgres.sql            PostgreSQL 플러그인 (selftest 용)
@@ -39,6 +40,12 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 2. 사전 준비 (Oracle 소스)
 ---------------------------------------------------------------------
+[pgmig 받기]
+  https://github.com/naturalTuna/pgmig/releases 에서 pgmig-<버전>.tar.gz 와 .sha256 을 받아 같은 폴더에 두고
+    sha256sum -c pgmig-<버전>.tar.gz.sha256 && tar xzf pgmig-<버전>.tar.gz
+  버전을 올릴 때: SQL 은 install 때 DB 안에 설치되므로 파일만 바꾸면 적용되지 않음
+    -> 진행 중인 이관은 쓰던 버전으로 끝내고, 새 이관(새 DB 또는 cleanup 후 install)부터 새 버전 사용
+
 [target PG 서버]
   oracle_fdw 와 Oracle Instant Client 가 필요. fdw/ 스크립트로 준비 (이미 설치돼 있으면 그대로 쓰면 됨)
     1) 인터넷 되는 서버:  bash fdw/download.sh                 (소스가 11.2 ~ 18c 면 --client 19)
@@ -89,11 +96,12 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   설정은 명령마다 다시 읽음 -> conf 고치고 같은 명령 다시 실행하면 적용 (예: ORA_STRIP_ZEROS)
   index / fk / view 는 다시 실행하면 실패한 것만 재시도
 
-순서를 index -> verify -> fk -> view 로 둔 이유
+순서를 index -> verify -> fk -> view -> viewcheck 로 둔 이유
   - verify/repair 가 청크 범위(PK)로 target 을 읽으므로 PK 인덱스가 먼저 있어야 빠름
   - PK/UK 생성 자체가 중복 검사 역할
   - FK 는 검증·재이관이 끝난 뒤에 거는 게 안전
   - 뷰는 테이블/다른 뷰가 다 있어야 만들어짐
+  - viewcheck 는 양쪽 데이터가 같을 때만 의미가 있음 (소스를 멈춘 상태에서. SYSDATE 를 쓰는 뷰는 다를 수 있음)
 
 
 4. 정합성을 어떻게 보장하나
@@ -104,7 +112,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
     나머지는 테이블 통째로 1청크 (CHUNK_ROWS x 2 보다 크면 analyze/schema 단계에서 WARN).
     경계값은 CHUNK_SPLIT=quantile(기본) 이면 소스에서 PK 분위수(NTILE)로 정함
       -> ID 가 1~29000 + 1조 근처처럼 치우쳐도 청크 크기가 고름 (균등 분할이면 한 청크에 몰림)
-      -> 소스에서 PK 를 한 번 정렬해 읽는 비용이 있음. 싫으면 CHUNK_SPLIT=uniform (예전 방식)
+      -> 소스에서 PK 를 한 번 정렬해 읽는 비용이 있음. 싫으면 CHUNK_SPLIT=uniform (문자 PK 는 항상 분위수)
     첫 청크는 하한 없음 / 마지막 청크는 상한 없음 -> 범위 밖 값 누락 없음.
     청크 조건은 FDW 가 소스로 push down 하는 형태로 만들어서 청크마다 자기 범위만 읽음.
 
@@ -148,11 +156,11 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       - status 에 남은 청크 / 청크 평균 소요 / 남은 적재 예상 시간(분) 표시
       cron 예)  0 1 * * * cd /opt/pgmig && ./pgmig.sh data --until 04:00 >> data_$(date +\%m\%d).log 2>&1
 
-    [숫자 PK 가 없는 큰 테이블: 분할 컬럼 지정]
+    [PK 로 나눌 수 없는 큰 테이블: 분할 컬럼 지정]   (PK 없음, 한글로 시작하는 문자 PK, NVARCHAR2 PK 등)
       SPLIT_COLS='HR.ACCESS_LOG:LOG_TIME,HR.EVENTS:SEQ_NO'     (SCHEMA.TABLE:컬럼, 소스 이름 기준)
-      - 숫자 / DATE / TIMESTAMP 컬럼. 유일할 필요 없음, NULL 있어도 됨 (NULL 행은 첫 청크에 포함)
+      - 숫자 / 문자 / DATE / TIMESTAMP 컬럼. 유일할 필요 없음, NULL 있어도 됨 (NULL 행은 첫 청크에 포함)
       - 경계는 PK 와 같은 방식 (분위수, 첫 청크 하한 / 마지막 청크 상한 없음 -> 누락 없음)
-      - 숫자 PK 가 있는 테이블에 지정하면 PK 대신 그 컬럼으로 분할
+      - PK 가 있는 테이블에 지정하면 PK 대신 그 컬럼으로 분할
       - schema(청크 계획) 전에 설정. 이미 계획된 테이블은 다시 계획하지 않음
       - 날짜 경계는 UTC epoch 로 계산해서 양쪽에 같은 시각 리터럴로 보냄
         (오라클 DATE 컬럼은 TO_DATE 로 보내 인덱스를 탈 수 있게. 19c 실행 계획으로 확인.
@@ -166,7 +174,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       ./pgmig.sh sync [--until 04:00]
         1) 범위 밖 신규 행: 적재가 끝난 마지막 청크(상한 없음)를 "target 에 적재된 최대값 다음"에서 닫고,
            그 뒤를 새 청크로 추가 (신규 행이 많으면 CHUNK_ROWS 단위로 여러 개)
-           -> 신규 행만 가져옴 (마지막 청크 전체를 다시 넣지 않음)
+           -> 신규 행만 가져옴 (마지막 청크 전체를 다시 넣지 않음). 문자 컬럼으로 나눈 테이블은 제외 -> 4) 로 반영
         2) 대기 청크 적재 (신규 청크 + 전날 마감으로 못 한 청크)
         3) 전 청크 재검증 (VERIFY_MODE, full 권장) — 검증한 지 오래된 청크부터.
            마감에 걸려도 다음 sync 가 이어서 돌므로 며칠에 걸쳐 한 바퀴 돎
@@ -179,7 +187,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       적재 완료  index                                   (PK 가 있어야 verify/sync 가 빠름)
       매일       sync --until 04:00                     (선택: 변경분을 미리 따라가서 컷오버 시간 단축)
       컷오버     소스 서비스 중지 -> sync (마감 없이)      -> 종료 코드 0 = 전 청크가 멈춘 소스와 일치
-                 -> fk -> view -> report -> cleanup
+                 -> fk -> view -> viewcheck -> report -> cleanup
       * 컷오버 다운타임 = 마지막 sync 시간 (신규 범위 적재 + 전 청크 full 검증 + 불일치 재이관)
         full 검증은 소스를 전부 다시 읽으므로, 대형 DB 면 그 시간을 미리 재 볼 것
       * 기존 범위 안의 변경은 "검증 -> 청크 통째로 재이관" 이라 변경이 고르게 퍼진 테이블은 재이관량이 큼
@@ -288,10 +296,11 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   NUMBER(19) 최대값      그대로                     bigint 범위 초과로 중단 (MODIFY_TYPE 필요)
   기원전 날짜            그대로                     서기로 바뀜
   빈 LOB (길이 0)        그대로                     NULL
-  뷰 7개 / 인덱스 6개    1 / 5 (측정 당시)          4 / 6
+  뷰 7개 / 인덱스 6개    6 / 6 (SQL 변환 추가 후)   4 / 6
   PL/SQL, 트리거         원본만 추출                변환해 줌 <- ora2pg 가 나음
   * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
-  * 뷰는 "만들어졌는지" 만 셈. 이후 pgmig 에 SQL 변환과 viewcheck(결과 비교)를 추가함. 이 표의 데이터로는 재측정 전
+  * 뷰는 "만들어졌는지" 를 셈. pgmig 는 처음엔 1 / 5 였고, SQL 변환을 추가한 뒤 같은 뷰로 다시 잰 값 (행 수만 1/15).
+    그 6개는 viewcheck 로 오라클 뷰와 전 행 일치 확인. ora2pg 뷰의 결과 값은 비교 안 함
   * 변환만 따로 비교 (오라클 없이, 테스트 뷰 39개를 PG16 에 생성): pgmig 35 / ora2pg 32. 상세 bench/RESULT_oracle19c.txt
 
 [실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
@@ -326,7 +335,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 딕셔너리 조회     파티션/FK/identity/시퀀스/뷰 등 전체 쿼리 (ORA_DICT=dba)
   - 값 변환           오라클이 직접 계산한 값과 컬럼별 비교. TIMESTAMP(9) 반올림과 0x00 제거 외 차이 없음
                       (한글/이모지/조합 문자, NUMBER(38)/1E-130, NaN/Inf, 기원전 날짜, 시간대, 5MB BLOB, 150만 자 CLOB, LONG, XMLTYPE)
-  - 객체 변환         check_result.sql 108개 항목 PASS (파티션 9종, 제약, identity, 뷰, 의도한 실패 포함)
+  - 객체 변환         check_result.sql 106개 항목 PASS (파티션 9종, 제약, identity, 뷰, 의도한 실패 포함)
   - 대용량            3,167만 행 적재 53초 + 인덱스 19초 + 전 행 검증 51초 (JOBS=4)
   - 분할 push down    숫자 PK 범위는 INDEX RANGE SCAN. DATE 분할은 TO_DATE 조건으로 인덱스 사용 가능
   - SCN 고정 읽기     계좌 이체가 도는 중 이관: ORA_USE_SCN=on 합계 일치 / off 는 8,059.17 어긋남
@@ -342,8 +351,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
                       (확인된 변환: (+) 조인, CONNECT BY PRIOR + LEVEL, PIVOT, DECODE, ROWNUM, LISTAGG, NVL, NVL2, ADD_MONTHS,
                        TRUNC(날짜), MINUS, ||, 스키마/한글 이름)
 
-오라클 없이 돌리는 자동 테스트
-  - test/selftest.sh (PG16 + postgres_fdw) 74개 항목 통과
+오라클 없이 돌리는 자동 테스트 (PR 마다 PG 15 ~ 19 에서 전부 실행: .github/workflows/test.yml)
+  - test/selftest.sh (postgres_fdw) 74개 항목 통과. 정렬이 바이트 순서와 다른 DB(ICU ko)에서도 한 번 더
       install ~ cleanup 전체 흐름, 병렬 청크 이관, count/full 검증, 누락·변조·초과 탐지,
       diff, repair, 중단된 청크 재시도, cleanup 게이트,
       PK 치우침 분위수 분할(최대 청크 29000 -> 10000행), 복합 PK 선두 컬럼 분할,
@@ -356,7 +365,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - test/mock_oracle/run_mock.sh : test/oracle 데이터와 같은 모양의 가짜 오라클 딕셔너리로
       타입 매핑, 파티션 DDL 과 실제 행 라우팅, 뷰 변환/의존 재시도, default/시퀀스/identity,
       실패 DDL 가이드, 수동 작업 폴더, resolved / 수동 생성 뷰 감지,
-      분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
+      분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, 문자, NULL 포함 첫 청크), PL/SQL 원본 추출과 난이도
+  - test/fdw/run_fdw.sh : fdw/ 스크립트 21개 항목 (가짜 Instant Client 로 받기 -> 빌드 -> PG 에 로드 -> 제거)
 
 아직 확인 못 한 것
   - PostgreSQL 19 로 실제 오라클 이관 (오라클 없이 되는 테스트 전부와 oracle_fdw 2.9.0 의 PG 쪽 컴파일은 19.0 에서 통과)
@@ -368,7 +378,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
     (그때는 ORA 번호가 저장되지 않았음. 지금은 청크 에러에 같이 남음)
 
 
-8. 소스 DB 추가하는 법 (DB2, MSSQL, MySQL ...)
+8. 소스 DB 추가하는 법 (DB2, MSSQL, MySQL ... 지금은 오라클만 지원)
 ---------------------------------------------------------------------
 sql/src_<type>.sql 에 아래 4개만 구현하면 core 는 그대로 씀.
   PROCEDURE pgmig.src_<type>_catalog()                   pgmig.tables/columns/constraints/indexes/sequences/
@@ -376,8 +386,11 @@ sql/src_<type>.sql 에 아래 4개만 구현하면 core 는 그대로 씀.
   FUNCTION  pgmig.src_<type>_stage_sql(table_id) text    CREATE FOREIGN TABLE pgmig_stage.t<id> ... 문 반환
   FUNCTION  pgmig.src_<type>_stats(table_id, col, from, kind)    (lo, hi, cnt) 반환. from 이 있으면 col >= from 범위만
   FUNCTION  pgmig.src_<type>_count(table_id, col, lo, hi, kind)  bigint 반환
-    kind: NULL(숫자 PK) / num / time(lo/hi 는 epoch 초). 범위는 pgmig.cond(col, lo, hi, kind) 와 같아야 함
+    kind: NULL(숫자 PK) / num / time(lo/hi 는 epoch 초) / text(lo/hi 는 pgmig.tbounds 의 id). 범위는 pgmig.cond(col, lo, hi, kind) 와 같아야 함
   (선택) FUNCTION pgmig.src_<type>_bounds(table_id, col, n, kind)  numeric[] 분위수 경계 (없으면 균등 분할)
+         FUNCTION pgmig.src_<type>_tbounds(table_id, col, n)       text[] 문자 PK 분위수 경계 (없으면 1청크)
+         FUNCTION pgmig.src_<type>_chunk_sql(tasks)                청크 전용 foreign table (FDW 가 조건을 소스로 못 보낼 때)
+         FUNCTION pgmig.src_<type>_view_sql(view_id)               소스 뷰를 읽는 foreign table (없으면 viewcheck 안 됨)
 그리고 pgmig.sh 의 cmd_install 에 CREATE SERVER 옵션 한 줄 추가.
 
 

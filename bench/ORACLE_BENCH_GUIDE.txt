@@ -12,7 +12,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
 
 0. 실제 19c 로 해보면 좋은 점
 ---------------------------------------------------------------------
-  지금까지 오라클 쪽은 가짜 딕셔너리(test/mock_oracle)로만 검증됐다. 실제 19c 에서만 확인되는 것:
+  19.3 EE + AL32UTF8 에서는 확인함 (RESULT_oracle19c.txt). 다른 버전 / 문자셋 / 권한에서 다시 볼 것:
   1) 딕셔너리 조회   DBA_* / ALL_* 뷰의 실제 컬럼·값 (파티션, identity, 가상 컬럼, 뷰 원문 저장 형태)
   2) oracle_fdw 변환  NUMBER 정밀도, BINARY_FLOAT NaN/Inf, 기원전·1582년 이전 날짜, TIMESTAMP(9),
                       WITH LOCAL TIME ZONE, EMPTY_BLOB, NCHAR/NVARCHAR2 문자셋 변환 — 툴 코드가 아니라
@@ -31,7 +31,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   undo 보존 (SCN 시나리오):  SHOW PARAMETER undo_retention   (이관 시간보다 길게, 예: 7200)
   테스트 DB 면 아카이브로그 off 가 생성 속도에 유리
 
-[PG 서버]  PostgreSQL (pg_project 설치본) + Oracle Instant Client(basic + sdk + sqlplus) + oracle_fdw
+[PG 서버]  PostgreSQL + oracle_fdw (README 2장의 fdw/ 스크립트). sqlplus / ora2pg 를 쓰려면 Instant Client(basic + sdk + sqlplus)도 따로 설치
   sqlplus 를 PG 서버에 두면 05/06 실행과 CSV 복사가 한 곳에서 끝남
   확인: psql -c "select * from pg_available_extensions where name = 'oracle_fdw'"
   sqlplus 는 반드시:  export NLS_LANG=AMERICAN_AMERICA.AL32UTF8   (안 하면 한글이 깨진 채로 들어감 -> 비교 무의미)
@@ -172,7 +172,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   ora2pg -c $C -t SEQUENCE   -o seq.sql   -b ora2pg_out ; psql -d mig_ora2pg -f ora2pg_out/seq.sql
   ora2pg -c $C -t VIEW       -o view.sql  -b ora2pg_out ; psql -d mig_ora2pg -f ora2pg_out/view.sql 2>&1 | grep -c ERROR
   ora2pg -c $C -t FUNCTION,PROCEDURE,PACKAGE,TRIGGER -o plsql.sql -b ora2pg_out
-       psql -d mig_ora2pg -f ora2pg_out/plsql.sql 2>&1 | grep -c ERROR    (PL/SQL 변환 — pgmig 는 목록만 넘기는 부분)
+       psql -d mig_ora2pg -f ora2pg_out/plsql.sql 2>&1 | grep -c ERROR    (PL/SQL 변환 — pgmig 는 원본만 뽑는 부분)
   /usr/bin/time ora2pg -c $C -t TEST          > ora2pg_test.txt         [verify: 객체 수]
   /usr/bin/time ora2pg -c $C -t TEST_COUNT    > ora2pg_count.txt        [verify: 건수]
   /usr/bin/time ora2pg -c $C -t TEST_DATA     > ora2pg_data.txt         [verify: 값, 일부 행]
@@ -276,7 +276,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   파티션 (RANGE 25개 + MAXVALUE)
   시퀀스 다음 값 / identity              (compare_sequences)
   뷰 7개 중 생성 수                      (DECODE/(+)/CONNECT BY/ROWNUM/LISTAGG/함수호출)
-  PL/SQL 4개 변환                        목록만         변환 시도      (표로 옮김)
+  PL/SQL 4개 변환                        원본추출       변환 시도      (표로 옮김)
   지문 OK / DIFF 수                      (summary)
   변조 3건 탐지 (C4)
   SCN 일관성 (B6, 합계 맞음?)
