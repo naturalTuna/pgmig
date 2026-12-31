@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# 태그 vX.Y.Z -> 테스트 -> tarball + sha256 을 GitHub Release 에 첨부
+#   웹에서 릴리스를 만들면서 태그를 새로 만들어도 됨 (이미 있는 릴리스에는 파일만 붙임)
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: 태그와 pgmig.sh VERSION 대조
+        run: |
+          ver=$(bash scripts/make_release.sh --version)
+          [[ "$GITHUB_REF_NAME" == "v$ver" ]] || { echo "::error::태그 $GITHUB_REF_NAME != pgmig.sh $ver"; exit 1; }
+          echo "VER=$ver" >> "$GITHUB_ENV"
+      - run: bash scripts/make_release.sh
+      - name: Release 에 첨부
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=("dist/pgmig-$VER.tar.gz" "dist/pgmig-$VER.tar.gz.sha256")
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" "${files[@]}"
+          else
+            bash scripts/make_release.sh --notes > "$RUNNER_TEMP/notes.md"
+            gh release create "v$VER" "${files[@]}" --verify-tag --title "pgmig v$VER" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

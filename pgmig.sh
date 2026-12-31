@@ -9,7 +9,7 @@
 set -euo pipefail
 umask 077   # 리포트 / 수동작업 / 임시 파일은 실행 계정만 읽기 (스키마 구조·오류 메시지 포함)
 
-VERSION=1.0.0
+VERSION=1.1.0
 BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="${PGMIG_CONF:-$BASE/conf/pgmig.conf}"
 
