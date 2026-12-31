@@ -10,7 +10,8 @@ BEGIN
   DROP TABLE IF EXISTS pgmig.oc_tables, pgmig.oc_columns, pgmig.oc_keys, pgmig.oc_fkeys, pgmig.oc_checks,
     pgmig.oc_indexes, pgmig.oc_sequences, pgmig.oc_objects, pgmig.oc_tab_comments, pgmig.oc_col_comments,
     pgmig.oc_views, pgmig.oc_part_tables, pgmig.oc_part_keys, pgmig.oc_partitions, pgmig.oc_subpartitions,
-    pgmig.oc_identity;
+    pgmig.oc_identity, pgmig.oc_source;
+  CREATE TABLE pgmig.oc_source (owner text, obj_type text, obj_name text, line_no numeric, line_text text);
   CREATE TABLE pgmig.oc_tables (owner text, table_name text, num_rows numeric, partitioned text, temporary text);
   CREATE TABLE pgmig.oc_columns (owner text, table_name text, column_name text, column_id numeric, data_type text,
     char_length numeric, data_precision numeric, data_scale numeric, nullable text, virtual_column text, data_default text);
@@ -342,6 +343,39 @@ BEGIN
    ('PGMIG_SRC','FUNCTION','F_GRADE'), ('PGMIG_SRC','PROCEDURE','P_RAISE'), ('PGMIG_SRC','PACKAGE','PKG_EMP'),
    ('PGMIG_SRC','TRIGGER','TRG_EMP_BI'), ('PGMIG_SRC','SYNONYM','SYN_EMP'), ('PGMIG_SRC','TYPE','ADDR_T'),
    ('PGMIG_SRC','MATERIALIZED VIEW','MV_DEPT_SAL');
+
+  -- PL/SQL 원본 (P_HARD, P_WRAP, 한글함수 는 난이도 판별 점검용)
+  INSERT INTO pgmig.oc_source VALUES
+   ('PGMIG_SRC','FUNCTION','F_GRADE',1,'FUNCTION F_GRADE (p_sal NUMBER) RETURN VARCHAR2 AS' || E'\n'),
+   ('PGMIG_SRC','FUNCTION','F_GRADE',2,'BEGIN' || E'\n'),
+   ('PGMIG_SRC','FUNCTION','F_GRADE',3,'  RETURN CASE WHEN p_sal >= 5000 THEN ''HIGH'' WHEN p_sal >= 2000 THEN ''MID'' ELSE ''LOW'' END;' || E'\n'),
+   ('PGMIG_SRC','FUNCTION','F_GRADE',4,'END;' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_RAISE',1,'PROCEDURE P_RAISE (p_empno NUMBER, p_pct NUMBER) AS' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_RAISE',2,'BEGIN' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_RAISE',3,'  UPDATE EMP SET SAL = SAL * (1 + p_pct / 100) WHERE EMPNO = p_empno;' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_RAISE',4,'END;' || E'\n'),
+   ('PGMIG_SRC','PACKAGE','PKG_EMP',1,'PACKAGE PKG_EMP AS' || E'\n'),
+   ('PGMIG_SRC','PACKAGE','PKG_EMP',2,'  g_count NUMBER := 0;' || E'\n'),
+   ('PGMIG_SRC','PACKAGE','PKG_EMP',3,'  FUNCTION emp_count (p_deptno NUMBER) RETURN NUMBER;' || E'\n'),
+   ('PGMIG_SRC','PACKAGE','PKG_EMP',4,'END;' || E'\n'),
+   ('PGMIG_SRC','PACKAGE BODY','PKG_EMP',1,'PACKAGE BODY PKG_EMP AS' || E'\n'),
+   ('PGMIG_SRC','PACKAGE BODY','PKG_EMP',2,'  FUNCTION emp_count (p_deptno NUMBER) RETURN NUMBER AS n NUMBER;' || E'\n'),
+   ('PGMIG_SRC','PACKAGE BODY','PKG_EMP',3,'  BEGIN SELECT COUNT(*) INTO n FROM EMP WHERE DEPTNO = p_deptno; g_count := g_count + 1; RETURN n; END;' || E'\n'),
+   ('PGMIG_SRC','PACKAGE BODY','PKG_EMP',4,'END;' || E'\n'),
+   ('PGMIG_SRC','TRIGGER','TRG_EMP_BI',1,'TRIGGER TRG_EMP_BI BEFORE INSERT ON EMP FOR EACH ROW' || E'\n'),
+   ('PGMIG_SRC','TRIGGER','TRG_EMP_BI',2,'BEGIN' || E'\n'),
+   ('PGMIG_SRC','TRIGGER','TRG_EMP_BI',3,'  IF :NEW.HIREDATE IS NULL THEN :NEW.HIREDATE := SYSDATE; END IF;' || E'\n'),
+   ('PGMIG_SRC','TRIGGER','TRG_EMP_BI',4,'END;' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',1,'PROCEDURE P_HARD(p IN OUT NUMBER) IS' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',2,'  PRAGMA AUTONOMOUS_TRANSACTION; -- MERGE INTO 는 주석' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',3,'BEGIN' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',4,'  EXECUTE IMMEDIATE ''BEGIN GOTO x; END;'' INTO p; /* FORALL' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',5,'     * CONNECT BY */' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',6,'  INSERT INTO LOG@REMOTE_DB VALUES (SEQ_LOG.NEXTVAL); COMMIT;' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_HARD',7,'END;' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_WRAP',1,'PROCEDURE P_WRAP wrapped' || E'\n'),
+   ('PGMIG_SRC','PROCEDURE','P_WRAP',2,'a000000' || E'\n'),
+   ('PGMIG_SRC','FUNCTION','한글함수',1,'FUNCTION "한글함수" RETURN DATE IS BEGIN RETURN SYSDATE; END;' || E'\n');
 
   INSERT INTO pgmig.oc_tab_comments VALUES
    ('PGMIG_REF','REF_CODE','고객 등급 코드'), ('PGMIG_SRC','DEPT','부서'), ('PGMIG_SRC','EMP','사원');
