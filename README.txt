@@ -210,6 +210,10 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   뷰            아래 "SQL 변환" 적용 후 생성 시도. 의존 순서는 반복 시도로 자동 해결
   SQL 변환      (뷰 / CHECK / 함수기반 인덱스 / default)
                 (+) -> LEFT JOIN, ROWNUM -> LIMIT / row_number(), MINUS, DUAL, WITH READ ONLY
+                CONNECT BY -> WITH RECURSIVE (LEVEL, PRIOR, NOCYCLE, CONNECT_BY_ROOT/ISLEAF, SYS_CONNECT_BY_PATH,
+                  ORDER SIBLINGS BY, DUAL CONNECT BY LEVEL <= n). 데이터가 순환하면 오라클은 ORA-01436, PostgreSQL 은 끝나지 않음
+                  -> 순환할 수 있는 데이터면 temp_file_limit / statement_timeout 을 걸어둘 것
+                PIVOT / UNPIVOT (서브쿼리에 컬럼이 나열된 경우), MONTHS_BETWEEN
                 NVL, NVL2, DECODE(NULL=NULL 포함), GREATEST/LEAST(NULL 규칙), SYSDATE, SYS_GUID, BITAND
                 TRUNC(날짜[,형식]), ADD_MONTHS/LAST_DAY(월말 규칙), 날짜 +- 숫자, 날짜 - 날짜, TO_DATE, DATE 리터럴, CAST
                 LISTAGG, SUBSTR(음수 위치), INSTR, REPLACE, LENGTHB, LPAD/RPAD, TO_CHAR/TO_NUMBER 1인자
@@ -217,7 +221,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
                 결과가 달라질 수 있으면 바꾸지 않고 실패시킴 (예: 컬럼 타입을 모르는 TRUNC, ORDER BY 와 같은 블록의 ROWNUM, 'RR' 형식)
 
 [시도 후 실패하면 수동 (리포트 7번 + r_manual/ 에 원인/가이드/고칠 SQL)]
-  뷰            CONNECT BY, PIVOT/UNPIVOT, MODEL, MONTHS_BETWEEN, OR 로 묶인 (+), PL/SQL 함수 호출 등
+  뷰            MODEL, 조인과 섞인 CONNECT BY, 테이블에 바로 쓴 PIVOT, OR 로 묶인 (+), PL/SQL 함수 호출 등
   CHECK/인덱스/default 식에 오라클 전용 함수 (SUBSTRB ...)
   파티션 테이블의 PK/UK 에 파티션 키가 없는 경우 (오라클 글로벌 인덱스)
   제약 이름이 다른 테이블 이름과 같은 경우
@@ -272,6 +276,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   PL/SQL, 트리거         변환 안 함                 변환해 줌 <- ora2pg 가 나음
   * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
   * 뷰는 "만들어졌는지" 만 셈. 이후 pgmig 에 SQL 변환과 viewcheck(결과 비교)를 추가함. 이 표의 데이터로는 재측정 전
+  * 변환만 따로 비교 (오라클 없이, 테스트 뷰 39개를 PG16 에 생성): pgmig 35 / ora2pg 32. 상세 bench/RESULT_oracle19c.txt
 
 [실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
   데이터: orders 100만 / skew 30만(PK 치우침) / events 25만(복합 PK) / textpk 25만(문자 PK)
@@ -312,7 +317,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
   - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
   - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
-  - 뷰 변환 + 비교    3회차 데이터: 뷰 12개 중 11개 생성(PIVOT 만 실패), viewcheck 로 11개 모두 오라클 뷰와 전 행 일치
+  - 뷰 변환 + 비교    3회차 데이터: 뷰 12개 중 11개 생성(PIVOT 은 당시 미지원), viewcheck 로 11개 모두 오라클 뷰와 전 행 일치
                       (확인된 변환: (+) 조인, NVL, NVL2, ADD_MONTHS, TRUNC(SYSDATE), 스키마/한글 이름)
 
 오라클 없이 돌리는 자동 테스트
@@ -324,7 +329,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       마감 graceful stop (conf/옵션, 진행 중 청크 커밋, 평균 소요시간 기반 청크 건너뛰기, 다음 실행 이어가기),
       SPLIT_COLS (문자 PK 테이블을 시각 컬럼으로 / PK 없는 테이블을 중복·NULL 있는 숫자 컬럼으로),
       sync (PK·시각 범위 밖 신규 행 -> 새 청크, 기존 범위 UPDATE/DELETE -> verify+redo, 소스와 전 컬럼 해시 일치)
-  - test/convert/run_convert.sh : SQL 변환 74개. 변환한 문장을 실행해 오라클 규칙대로의 값과 비교 (C 로케일 DB 포함)
+  - test/convert/run_convert.sh : SQL 변환 112개. 변환한 문장을 실행해 오라클 규칙대로의 값과 비교 (C 로케일 DB 포함)
   - test/lint_oracle_queries.py : 오라클로 보내는 쿼리의 컬럼 이름 겹침/별칭 누락 검사 (오라클 없이)
   - test/mock_oracle/run_mock.sh : test/oracle 데이터와 같은 모양의 가짜 오라클 딕셔너리로
       타입 매핑, 파티션 DDL 과 실제 행 라우팅, 뷰 변환/의존 재시도, default/시퀀스/identity,
@@ -332,7 +337,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
-  - DECODE, ROWNUM, LISTAGG, TRUNC(컬럼) 등 나머지 SQL 변환의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
+  - CONNECT BY, PIVOT, DECODE, ROWNUM, LISTAGG, TRUNC(컬럼) 등 나머지 SQL 변환의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인

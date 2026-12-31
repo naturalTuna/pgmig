@@ -99,7 +99,7 @@ END $$;
 --   토큰 배열로 나눠서 바꿈 -> 문자열 리터럴/따옴표 이름/주석 안은 건드리지 않음
 --   원칙: 결과가 오라클과 같다고 볼 수 있을 때만 바꾸고, 애매하면 그대로 둬서 생성이 실패하게 함 (리포트에 가이드)
 --         바꾼 뷰의 결과는 viewcheck 로 오라클과 비교
---   안 바꾸는 것: CONNECT BY, PIVOT/UNPIVOT, MODEL, MONTHS_BETWEEN, PL/SQL 함수, 타입을 모르는 컬럼의 날짜 연산
+--   안 바꾸는 것: MODEL, PL/SQL 함수, 조인과 섞인 CONNECT BY, 타입을 모르는 컬럼의 날짜 연산
 -- =====================================================================
 CREATE FUNCTION pgmig.ora_tok(s text) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
@@ -354,7 +354,7 @@ BEGIN
       RETURN pgmig.ora_kind((pgmig.ora_args(t, 2, pgmig.ora_close(t, 2)))[1], ty);
     END IF;
     RETURN CASE WHEN u IN ('COUNT', 'LENGTH', 'STRPOS', 'OCTET_LENGTH', 'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'SIGN') THEN 'int'
-                WHEN u IN ('AVG', 'EXTRACT') THEN 'dec'
+                WHEN u IN ('AVG', 'EXTRACT', 'MONTHS_BETWEEN') THEN 'dec'
                 WHEN u IN ('TO_CHAR', 'UPPER', 'LOWER', 'SUBSTR', 'TRIM', 'LTRIM', 'RTRIM', 'REPLACE', 'CONCAT', 'LPAD', 'RPAD',
                            'INITCAP', 'STRING_AGG', 'REGEXP_REPLACE') THEN 'str' END;
   END IF;
@@ -417,6 +417,16 @@ BEGIN
   WHEN 'LAST_DAY' THEN
     IF n = 1 AND pgmig.ora_kind(a[1], ty) = 'date' THEN
       RETURN format('( ( date_trunc ( ''month'' , %1$s ) + interval ''1 month'' - interval ''1 day'' + ( %1$s - date_trunc ( ''day'' , %1$s ) ) ) :: timestamp ( 0 ) )', a[1]);
+    END IF;
+  WHEN 'MONTHS_BETWEEN' THEN
+    -- 일(日)이 같거나 둘 다 월말이면 정수, 아니면 시분초까지 넣어 31 로 나눔 (오라클 규칙)
+    IF n = 2 AND pgmig.ora_kind(a[1], ty) = 'date' AND pgmig.ora_kind(a[2], ty) = 'date' THEN
+      r := '( ( extract ( year FROM %1$s ) - extract ( year FROM %2$s ) ) * 12 + extract ( month FROM %1$s ) - extract ( month FROM %2$s ) '
+           '+ CASE WHEN extract ( day FROM %1$s ) = extract ( day FROM %2$s ) '
+           'OR ( extract ( day FROM %1$s + interval ''1 day'' ) = 1 AND extract ( day FROM %2$s + interval ''1 day'' ) = 1 ) THEN 0 '
+           'ELSE ( extract ( day FROM %1$s ) - extract ( day FROM %2$s ) '
+           '+ extract ( epoch FROM ( %1$s - date_trunc ( ''day'' , %1$s ) ) - ( %2$s - date_trunc ( ''day'' , %2$s ) ) ) / 86400.0 ) / 31.0 END )';
+      RETURN format(r, a[1], a[2]);
     END IF;
   WHEN 'TRUNC' THEN
     IF pgmig.ora_kind(a[1], ty) = 'date' THEN
@@ -683,6 +693,301 @@ BEGIN
          || coalesce(t[k.e + 1 :], '{}');
 END $$;
 
+-- CONNECT BY -> WITH RECURSIVE
+--   FROM 자리에 재귀 결과를 넣고 원래 별칭을 붙임 -> SELECT / WHERE / GROUP BY 는 거의 그대로 둠 (WHERE 는 오라클처럼 재귀가 끝난 뒤 적용)
+--   LEVEL, PRIOR, NOCYCLE, CONNECT_BY_ROOT, SYS_CONNECT_BY_PATH, CONNECT_BY_ISLEAF, ORDER SIBLINGS BY, FROM DUAL CONNECT BY LEVEL <= n
+--   ORDER BY 가 없으면 오라클이 주는 순서(부모 바로 아래 자식)로 정렬
+--   안 바꾸는 것: FROM 에 테이블이 둘 이상, WHERE 의 ROWNUM, CONNECT_BY_ISCYCLE
+CREATE FUNCTION pgmig.ora_connect_by(t text[], b int) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  e       int;
+  d       int := 0;
+  j       int;
+  u       text;
+  pf      int;  pw int;  ps int;  pc int;  pt int;     -- FROM / WHERE / START / CONNECT / 나머지 절
+  cut     int[];
+  setop   boolean := upper(coalesce(t[b - 1], '')) IN ('UNION', 'ALL', 'INTERSECT', 'EXCEPT', 'MINUS');
+  sel     text[];
+  src     text[];
+  whr     text[] := '{}';
+  startc  text[] := '{}';
+  con     text[];
+  tail    text[] := '{}';
+  sib     text := '';
+  nocycle boolean := false;
+  dual    boolean := false;
+  al      text;
+  pri     text[] := '{}';                               -- PRIOR 식
+  roots   text[] := '{}';                               -- CONNECT_BY_ROOT 식
+  paths   text[] := '{}';                               -- SYS_CONNECT_BY_PATH 식
+  seps    text[] := '{}';
+  leaf    boolean := false;
+  star    boolean := false;
+  c1      text;                                         -- 시작 행 컬럼
+  c2      text;                                         -- 재귀 행 컬럼
+  ex      text;                                         -- 재귀 쪽에서 볼 컬럼 (pgmig_ 로 시작하는 것만 -> 원래 컬럼과 이름이 안 겹침)
+  cond    text;
+  q       text;
+  agg     boolean;
+  r       record;
+  part    int;
+  x       text[];
+  o       text[];
+  k       int;
+BEGIN
+  e := cardinality(t);
+  FOR j IN b + 1 .. cardinality(t) LOOP
+    u := upper(t[j]);
+    IF u = '(' THEN d := d + 1;
+    ELSIF u = ')' THEN d := d - 1; IF d < 0 THEN e := j - 1; EXIT; END IF;
+    ELSIF d = 0 THEN
+      IF u IN ('UNION', 'INTERSECT', 'EXCEPT', 'MINUS') THEN setop := true; e := j - 1; EXIT;
+      ELSIF u = 'FROM' AND pf IS NULL THEN pf := j;
+      ELSIF u = 'WHERE' AND pw IS NULL THEN pw := j;
+      ELSIF u = 'START' AND upper(t[j + 1]) = 'WITH' AND ps IS NULL THEN ps := j;
+      ELSIF u = 'CONNECT' AND upper(t[j + 1]) = 'BY' AND pc IS NULL THEN pc := j;
+      ELSIF u IN ('GROUP', 'HAVING', 'ORDER', 'FETCH', 'OFFSET', 'FOR', 'WITH', 'MODEL') AND upper(t[j - 1]) <> 'START' AND pt IS NULL THEN pt := j;
+      END IF;
+    END IF;
+  END LOOP;
+  IF pc IS NULL THEN RETURN t; END IF;
+
+  -- 절 나누기: 각 절은 다음 절 시작 전까지
+  cut := ARRAY[pf, pw, ps, pc, pt, e + 1];
+  sel := t[b + 1 : coalesce(pf, (SELECT min(v) FROM unnest(cut) v)) - 1];
+  IF pf IS NOT NULL THEN src := t[pf + 1 : (SELECT min(v) FROM unnest(cut) v WHERE v > pf) - 1]; END IF;
+  IF pw IS NOT NULL THEN whr := t[pw + 1 : (SELECT min(v) FROM unnest(cut) v WHERE v > pw) - 1]; END IF;
+  IF ps IS NOT NULL THEN startc := t[ps + 2 : (SELECT min(v) FROM unnest(cut) v WHERE v > ps) - 1]; END IF;
+  con := t[pc + 2 : (SELECT min(v) FROM unnest(cut) v WHERE v > pc) - 1];
+  IF pt IS NOT NULL THEN tail := t[pt : e]; END IF;
+  IF upper(con[1]) = 'NOCYCLE' THEN nocycle := true; con := con[2:]; END IF;
+  IF upper(tail[1]) = 'ORDER' AND upper(tail[2]) = 'SIBLINGS' THEN
+    sib := 'ORDER BY ' || array_to_string(tail[4:], ' ');
+    tail := '{}';
+  END IF;
+
+  -- FROM: 테이블(또는 서브쿼리) 하나만
+  IF src IS NULL THEN
+    dual := true; al := 'pgmig_dual'; src := ARRAY['(', 'SELECT', '1', 'AS', 'pgmig_x', ')', 'pgmig_dual'];
+  ELSE
+    d := 0;
+    FOREACH u IN ARRAY src LOOP
+      IF u = '(' THEN d := d + 1; ELSIF u = ')' THEN d := d - 1;
+      ELSIF d = 0 AND (u = ',' OR upper(u) = 'JOIN') THEN RETURN t; END IF;
+    END LOOP;
+    al := src[cardinality(src)];
+    IF al = ')' THEN
+      IF src[1] <> '(' THEN RETURN t; END IF;
+      al := 'pgmig_s'; src := src || al;
+    ELSIF NOT pgmig.ora_word(al) THEN RETURN t; END IF;
+  END IF;
+  IF EXISTS (SELECT FROM unnest(whr) v WHERE upper(v) = 'ROWNUM') THEN RETURN t; END IF;
+
+  -- 식 안의 계층 전용 문법을 컬럼으로. part 1: START WITH  2: CONNECT BY  3: SIBLINGS  4: SELECT  5: WHERE  6: 나머지
+  FOR part IN 1 .. 6 LOOP
+    x := CASE part WHEN 1 THEN startc WHEN 2 THEN con WHEN 3 THEN pgmig.ora_tok(sib) WHEN 4 THEN sel WHEN 5 THEN whr ELSE tail END;
+    o := '{}';
+    j := 1;
+    d := 0;
+    WHILE j <= coalesce(cardinality(x), 0) LOOP
+      u := upper(x[j]);
+      IF u = '(' THEN d := d + 1; ELSIF u = ')' THEN d := d - 1; END IF;
+      IF x[j - 1] = '.' OR x[j] LIKE '"%' THEN o := o || x[j];
+      ELSIF u = 'CONNECT_BY_ISCYCLE' THEN RETURN t;
+      ELSIF u = 'LEVEL' OR (u = 'ROWNUM' AND part = 2 AND dual) THEN
+        o := o || CASE WHEN part = 1 THEN ARRAY['1'] WHEN part = 2 THEN ARRAY['(', 'pgmig_h', '.', 'pgmig_lv', '+', '1', ')']
+                       WHEN part = 3 THEN ARRAY['pgmig_lv'] ELSE ARRAY[al, '.', 'pgmig_lv'] END;
+        IF part = 3 THEN RETURN t; END IF;                                  -- 형제는 LEVEL 이 같아 의미 없음
+        IF part = 4 AND d = 0 AND coalesce(x[j - 1], ',') IN (',') AND coalesce(x[j + 1], ',') = ',' THEN o := o || ARRAY['AS', 'LEVEL']; END IF;
+      ELSIF u = 'ROWNUM' THEN
+        IF part <> 4 OR cardinality(tail) > 0 THEN RETURN t; END IF;
+        o := o || pgmig.ora_tok(format('row_number ( ) OVER ( ORDER BY %s . pgmig_ord )', al));
+        IF d = 0 AND coalesce(x[j - 1], ',') = ',' AND coalesce(x[j + 1], ',') = ',' THEN o := o || ARRAY['AS', 'ROWNUM']; END IF;
+      ELSIF u = 'CONNECT_BY_ISLEAF' THEN
+        IF part < 4 THEN RETURN t; END IF;
+        leaf := true;
+        o := o || ARRAY[al, '.', 'pgmig_leaf'];
+        IF part = 4 AND d = 0 AND coalesce(x[j - 1], ',') = ',' AND coalesce(x[j + 1], ',') = ',' THEN o := o || ARRAY['AS', 'CONNECT_BY_ISLEAF']; END IF;
+      ELSIF u IN ('PRIOR', 'CONNECT_BY_ROOT') THEN
+        k := pgmig.ora_rprim(x, j + 1);
+        c1 := array_to_string(x[j + 1 : k], ' ');
+        IF part IN (1, 3) OR (u = 'CONNECT_BY_ROOT' AND part = 2) OR c1 ~* '\m(LEVEL|PRIOR|ROWNUM)\M' THEN RETURN t; END IF;
+        IF u = 'PRIOR' THEN
+          IF array_position(pri, c1) IS NULL THEN pri := pri || c1; END IF;
+          o := o || CASE WHEN part = 2 THEN ARRAY['pgmig_h', '.', 'pgmig_p' || array_position(pri, c1)]
+                         ELSE ARRAY[al, '.', 'pgmig_q' || array_position(pri, c1)] END;
+        ELSE
+          IF array_position(roots, c1) IS NULL THEN roots := roots || c1; END IF;
+          o := o || ARRAY[al, '.', 'pgmig_r' || array_position(roots, c1)];
+        END IF;
+        j := k;
+      ELSIF u = 'SYS_CONNECT_BY_PATH' AND x[j + 1] = '(' THEN
+        k := pgmig.ora_close(x, j + 1);
+        IF part < 4 OR cardinality(pgmig.ora_args(x, j + 1, k)) <> 2 THEN RETURN t; END IF;
+        paths := paths || (pgmig.ora_args(x, j + 1, k))[1];
+        seps := seps || (pgmig.ora_args(x, j + 1, k))[2];
+        IF paths[cardinality(paths)] ~* '\m(LEVEL|PRIOR|ROWNUM)\M' THEN RETURN t; END IF;
+        o := o || ARRAY[al, '.', 'pgmig_t' || cardinality(paths)];
+        j := k;
+      ELSIF part = 4 AND u = '*' AND (upper(coalesce(x[j - 1], ',')) = ',') THEN
+        star := true;
+        o := o || ARRAY['(', al, '.', 'pgmig_row', ')', '.', '*'];
+      ELSIF part = 4 AND lower(btrim(x[j], '"')) = lower(btrim(al, '"')) AND x[j + 1] = '.' AND x[j + 2] = '*' THEN
+        star := true;
+        o := o || ARRAY['(', al, '.', 'pgmig_row', ')', '.', '*'];
+        j := j + 2;
+      ELSE o := o || x[j];
+      END IF;
+      j := j + 1;
+    END LOOP;
+    CASE part WHEN 1 THEN startc := o; WHEN 2 THEN con := o; WHEN 3 THEN sib := array_to_string(o, ' ');
+              WHEN 4 THEN sel := o; WHEN 5 THEN whr := o; ELSE tail := o; END CASE;
+  END LOOP;
+
+  -- 재귀 쿼리 조립
+  c1 := format('%s . * , 1 AS pgmig_lv , ARRAY [ row_number ( ) OVER ( %s ) ] AS pgmig_ord', al, sib);
+  c2 := format('%s . * , pgmig_h . pgmig_lv + 1 , array_append ( pgmig_h . pgmig_ord , row_number ( ) OVER ( %s ) )', al, sib);
+  ex := 'pgmig_lv , pgmig_ord';
+  IF star THEN
+    c1 := c1 || format(' , %s AS pgmig_row', al);
+    c2 := c2 || format(' , %s', al);
+  END IF;
+  FOR k IN 1 .. cardinality(pri) LOOP
+    c1 := c1 || format(' , %s AS pgmig_p%s , CASE WHEN false THEN %s END AS pgmig_q%s', pri[k], k, pri[k], k);
+    c2 := c2 || format(' , %s , pgmig_h . pgmig_p%s', pri[k], k);
+    ex := ex || format(' , pgmig_p%s', k);
+  END LOOP;
+  FOR k IN 1 .. cardinality(roots) LOOP
+    c1 := c1 || format(' , %s AS pgmig_r%s', roots[k], k);
+    c2 := c2 || format(' , pgmig_h . pgmig_r%s', k);
+    ex := ex || format(' , pgmig_r%s', k);
+  END LOOP;
+  FOR k IN 1 .. cardinality(paths) LOOP                                     -- || 는 뒤 단계에서 오라클 NULL 규칙으로 바뀜
+    c1 := c1 || format(' , %s || %s AS pgmig_t%s', seps[k], paths[k], k);
+    c2 := c2 || format(' , pgmig_h . pgmig_t%s || %s || %s', k, seps[k], paths[k]);
+    ex := ex || format(' , pgmig_t%s', k);
+  END LOOP;
+  cond := '( ' || array_to_string(con, ' ') || ' )';
+  IF nocycle THEN                                                           -- 자기 조상과 같은 행은 자식으로 치지 않음
+    c1 := c1 || format(' , ARRAY [ ( %s ) :: text ] AS pgmig_cyc', al);
+    c2 := c2 || format(' , array_append ( pgmig_h . pgmig_cyc , ( %s ) :: text )', al);
+    ex := ex || ' , pgmig_cyc';
+    cond := cond || format(' AND ( %s ) :: text <> ALL ( pgmig_h . pgmig_cyc )', al);
+  END IF;
+  u := array_to_string(src, ' ');
+  q := format('( WITH RECURSIVE pgmig_h AS ( SELECT %s FROM %s %s UNION ALL SELECT %s FROM ( SELECT %s FROM pgmig_h ) AS pgmig_h INNER JOIN %s ON %s ) SELECT pgmig_h . * %s FROM pgmig_h ) AS %s',
+              c1, u, CASE WHEN cardinality(startc) > 0 THEN 'WHERE ' || array_to_string(startc, ' ') ELSE '' END,
+              c2, ex, u, cond,
+              CASE WHEN leaf THEN format(', CASE WHEN EXISTS ( SELECT 1 FROM %s WHERE %s ) THEN 0 ELSE 1 END AS pgmig_leaf', u, cond) ELSE '' END, al);
+
+  agg := upper(sel[1]) IN ('DISTINCT', 'UNIQUE')
+         OR EXISTS (SELECT FROM unnest(sel) WITH ORDINALITY s(v, n)
+                     WHERE upper(v) IN ('COUNT', 'SUM', 'MIN', 'MAX', 'AVG', 'LISTAGG', 'STDDEV', 'VARIANCE', 'MEDIAN', 'XMLAGG') AND sel[n + 1] = '(');
+  RETURN t[: b] || sel || ARRAY['FROM'] || pgmig.ora_tok(q)
+         || CASE WHEN cardinality(whr) > 0 THEN ARRAY['WHERE'] || whr ELSE '{}' END
+         || CASE WHEN cardinality(tail) > 0 THEN tail
+                 WHEN NOT setop AND NOT agg THEN ARRAY['ORDER', 'BY', al, '.', 'pgmig_ord'] ELSE '{}' END
+         || coalesce(t[e + 1 :], '{}');
+END $$;
+
+-- FROM (서브쿼리) PIVOT / UNPIVOT -> 집계 + CASE / LATERAL VALUES
+--   남는 컬럼이 GROUP BY 대상이라 서브쿼리에 컬럼이 나열돼 있어야 함 (테이블에 바로 PIVOT, SELECT * 는 안 바꿈)
+CREATE FUNCTION pgmig.ora_pivot(t text[], i int) RETURNS text[] LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  o     int;                                            -- 서브쿼리 여는 괄호
+  c     int;                                            -- PIVOT 닫는 괄호
+  p     int := i + 1;                                   -- PIVOT 여는 괄호
+  k     record;
+  cols  text[] := '{}';
+  x     text;
+  tk    text[];
+  n     int;
+  pf    int;
+  pin   int;
+  aggs  text[];
+  af    text[] := '{}';  aa text[] := '{}';  an text[] := '{}';      -- 집계 함수 / 인자 / 이름
+  forc  text;
+  used  text[];
+  keep  text[];
+  outp  text := '';
+  nulls boolean := false;
+  lit   text;
+  nm    text;
+  g     int;
+BEGIN
+  IF t[i - 1] IS DISTINCT FROM ')' THEN RETURN t; END IF;
+  o := pgmig.ora_open(t, i - 1);
+  IF upper(t[o + 1]) <> 'SELECT' OR upper(coalesce(t[o - 1], '')) NOT IN ('FROM', ',', 'JOIN') THEN RETURN t; END IF;
+  SELECT * INTO k FROM pgmig.ora_block(t, o + 1);
+  IF k.p_from IS NULL THEN RETURN t; END IF;
+  n := o + 2;
+  IF upper(t[n]) IN ('DISTINCT', 'UNIQUE', 'ALL') THEN n := n + 1; END IF;
+  FOREACH x IN ARRAY pgmig.ora_parts(t, n, k.p_from - 1, ',') LOOP
+    tk := pgmig.ora_tok(x);
+    x := tk[cardinality(tk)];
+    IF NOT pgmig.ora_word(x) OR upper(x) = 'END' THEN RETURN t; END IF;
+    cols := cols || x;
+  END LOOP;
+
+  IF upper(t[i]) = 'UNPIVOT' AND upper(t[p]) IN ('INCLUDE', 'EXCLUDE') THEN nulls := upper(t[p]) = 'INCLUDE'; p := p + 2; END IF;
+  IF t[p] IS DISTINCT FROM '(' THEN RETURN t; END IF;                       -- PIVOT XML 등
+  c := pgmig.ora_close(t, p);
+  n := 0;
+  FOR g IN p + 1 .. c - 1 LOOP
+    IF t[g] = '(' THEN n := n + 1; ELSIF t[g] = ')' THEN n := n - 1;
+    ELSIF n = 0 AND upper(t[g]) = 'FOR' THEN pf := g;
+    ELSIF n = 0 AND upper(t[g]) = 'IN' AND pf IS NOT NULL AND pin IS NULL THEN pin := g; END IF;
+  END LOOP;
+  IF pf IS NULL OR pin IS DISTINCT FROM pf + 2 OR t[pin + 1] <> '(' OR pgmig.ora_close(t, pin + 1) <> c - 1
+     OR upper(t[pin + 2]) IN ('SELECT', 'ANY') THEN RETURN t; END IF;       -- 여러 컬럼 FOR (a, b) 포함
+  forc := t[pf + 1];
+
+  IF upper(t[i]) = 'PIVOT' THEN
+    FOREACH x IN ARRAY pgmig.ora_parts(t, p + 1, pf - 1, ',') LOOP
+      tk := pgmig.ora_tok(x);
+      IF upper(tk[1]) NOT IN ('SUM', 'MAX', 'MIN', 'AVG', 'COUNT') OR tk[2] <> '(' OR upper(tk[3]) IN ('DISTINCT', 'UNIQUE') THEN RETURN t; END IF;
+      g := pgmig.ora_close(tk, 2);
+      n := cardinality(tk);
+      IF n - g > 2 OR (n - g = 2 AND upper(tk[g + 1]) <> 'AS') THEN RETURN t; END IF;
+      af := af || upper(tk[1]);
+      aa := aa || array_to_string(tk[3 : g - 1], ' ');
+      an := array_append(an, CASE WHEN n > g THEN tk[n] END);
+    END LOOP;
+    used := ARRAY[lower(btrim(forc, '"'))] || ARRAY(SELECT lower(btrim(v, '"')) FROM unnest(aa) a, unnest(pgmig.ora_tok(a)) v);
+    keep := ARRAY(SELECT v FROM unnest(cols) WITH ORDINALITY u(v, z) WHERE lower(btrim(v, '"')) <> ALL (used) ORDER BY z);
+    IF NOT (lower(btrim(forc, '"')) = ANY (ARRAY(SELECT lower(btrim(v, '"')) FROM unnest(cols) v))) THEN RETURN t; END IF;
+    FOREACH x IN ARRAY pgmig.ora_parts(t, pin + 2, c - 2, ',') LOOP
+      tk := pgmig.ora_tok(x);
+      n := cardinality(tk);
+      nm := NULL;
+      IF n > 1 AND pgmig.ora_word(tk[n]) THEN nm := tk[n]; tk := tk[: n - 1]; IF upper(tk[n - 1]) = 'AS' THEN tk := tk[: n - 2]; END IF; END IF;
+      lit := array_to_string(tk, ' ');
+      IF lit !~ '^(''.*''|[-+]? ?[0-9.]+)$' THEN RETURN t; END IF;
+      FOR g IN 1 .. cardinality(af) LOOP
+        IF (nm LIKE '"%' OR an[g] LIKE '"%') AND an[g] IS NOT NULL THEN RETURN t; END IF;
+        outp := outp || format(' , %s ( CASE WHEN %s = %s THEN %s END ) AS %s', af[g], forc, lit, CASE WHEN aa[g] = '*' THEN '1' ELSE aa[g] END,
+                  CASE WHEN nm IS NOT NULL THEN nm || coalesce('_' || an[g], '') ELSE '"' || replace(lit || coalesce('_' || an[g], ''), '"', '') || '"' END);
+      END LOOP;
+    END LOOP;
+    x := format('( SELECT %s FROM %s AS pgmig_pv %s )', ltrim(array_to_string(keep, ' , ') || outp, ' ,'), array_to_string(t[o : i - 1], ' '),
+                CASE WHEN cardinality(keep) > 0 THEN 'GROUP BY ' || array_to_string(keep, ' , ') ELSE '' END);
+  ELSE
+    IF pf <> p + 2 THEN RETURN t; END IF;                                   -- 값 컬럼이 여러 개인 UNPIVOT
+    used := '{}';
+    FOREACH x IN ARRAY pgmig.ora_parts(t, pin + 2, c - 2, ',') LOOP
+      tk := pgmig.ora_tok(x);
+      IF NOT pgmig.ora_word(tk[1]) OR cardinality(tk) NOT IN (1, 3) OR (cardinality(tk) = 3 AND upper(tk[2]) <> 'AS') THEN RETURN t; END IF;
+      used := used || lower(btrim(tk[1], '"'));
+      outp := outp || format(' , ( %s , %s )', coalesce(tk[3], quote_literal(CASE WHEN tk[1] LIKE '"%' THEN btrim(tk[1], '"') ELSE upper(tk[1]) END)), tk[1]);
+    END LOOP;
+    keep := ARRAY(SELECT v FROM unnest(cols) WITH ORDINALITY u(v, z) WHERE lower(btrim(v, '"')) <> ALL (used) ORDER BY z);
+    x := format('( SELECT %s FROM %s AS pgmig_pv CROSS JOIN LATERAL ( VALUES %s ) AS pgmig_uv ( %s , %s ) %s )',
+                array_to_string(keep || forc || t[p + 1], ' , '), array_to_string(t[o : i - 1], ' '), ltrim(outp, ' ,'), forc, t[p + 1],
+                CASE WHEN nulls THEN '' ELSE format('WHERE pgmig_uv . %s IS NOT NULL', t[p + 1]) END);
+  END IF;
+  RETURN t[: o - 1] || pgmig.ora_tok(x) || coalesce(t[c + 1 :], '{}');
+END $$;
+
 -- 전체 변환. ctx: view / expr / index
 CREATE FUNCTION pgmig.ora_conv(s text, ctx text, ty jsonb DEFAULT '{}', sch text DEFAULT NULL) RETURNS text
 LANGUAGE plpgsql IMMUTABLE AS $$
@@ -703,6 +1008,7 @@ DECLARE
 BEGIN
   IF s IS NULL THEN RETURN NULL; END IF;
   t := pgmig.ora_tok(s);
+  ty := ty || '{"pgmig_lv":"int"}';                                                         -- LEVEL
 
   -- 1. 단순 치환
   FOR i IN 1 .. coalesce(cardinality(t), 0) LOOP
@@ -712,10 +1018,14 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- 2. 조회 블록: (+), ROWNUM (안쪽부터)
+  -- 2. 조회 블록: PIVOT, CONNECT BY, (+), ROWNUM (안쪽부터)
   IF ctx = 'view' THEN
     FOR i IN REVERSE cardinality(t) .. 1 LOOP
+      IF upper(t[i]) IN ('PIVOT', 'UNPIVOT') THEN t := pgmig.ora_pivot(t, i); END IF;
+    END LOOP;
+    FOR i IN REVERSE cardinality(t) .. 1 LOOP
       IF upper(t[i]) = 'SELECT' THEN
+        t := pgmig.ora_connect_by(t, i);
         t := pgmig.ora_outer_join(t, i);
         t := pgmig.ora_rownum(t, i);
       END IF;

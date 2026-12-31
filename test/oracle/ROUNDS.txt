@@ -49,7 +49,7 @@
     ./pgmig.sh install ; ./pgmig.sh analyze ; ./pgmig.sh report r<회차>.txt
     ./pgmig.sh schema ; ./pgmig.sh data ; ./pgmig.sh index ; ./pgmig.sh verify ; ./pgmig.sh fk ; ./pgmig.sh view
     1회차 단계별 기대 결과: README_TEST.txt 3장
-    3회차 기대 결과: 테이블 13, index 실패 0, fk 실패 0, view 성공 11 / 실패 1 (v_pivot)
+    3회차 기대 결과: 테이블 13, index 실패 0, fk 실패 0, view 성공 12 / 실패 0
     뷰 결과 비교:  ./pgmig.sh viewcheck    (소스가 바뀌지 않은 상태에서. v_txn_last 는 같은 시각 거래가 있으면 다를 수 있음)
 
 [P] 채점 (소스를 바꾼 뒤라면 [O] 에서 bash round.sh fp 로 정답지부터 다시 만들 것)

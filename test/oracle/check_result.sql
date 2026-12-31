@@ -66,7 +66,7 @@ WITH checks(grp, item, expected, actual) AS (
     ('v_dual', 'done'), ('v_minus', 'done'), ('v_cross_schema', 'done'), ('v_readonly', 'done'), ('v_quoted', 'done'),
     ('v_concat', 'done'),
     ('v_emp_dept_outer', 'done'), ('v_emp_decode', 'done'), ('v_top10', 'done'), ('v_listagg', 'done'), ('v_trunc', 'done'),
-    ('v_emp_tree', 'failed'), ('v_plsql_func', 'failed'), ('v_ext', 'failed'),
+    ('v_emp_tree', 'done'), ('v_plsql_func', 'failed'), ('v_ext', 'failed'),
     ('v_unsupported', 'failed')) x(v, e)
   UNION ALL
   -- 6. 검증
