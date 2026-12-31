@@ -16,6 +16,8 @@ die() { echo "[make_release] $*" >&2; exit 1; }
 
 VER=$(sed -nE 's/^VERSION=([0-9.]+)$/\1/p' pgmig.sh)
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "pgmig.sh 의 VERSION 이 X.Y.Z 형식이 아님: $VER"
+MVER=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+[[ "$MVER" == "$VER" ]] || die "manifest.json version($MVER) 이 pgmig.sh($VER) 과 다름"
 [ "${1:-}" != --version ] || { echo "$VER"; exit 0; }
 DATE=$(sed -nE "s/^v${VER//./\\.} \(([0-9]{4}-[0-9]{2}-[0-9]{2})\)\$/\1/p" CHANGELOG.txt)
 [ -n "$DATE" ] || die "CHANGELOG.txt 에 'v$VER (YYYY-MM-DD)' 항목이 없음"

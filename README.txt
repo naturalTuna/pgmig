@@ -19,6 +19,7 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 ---------------------------------------------------------------------
 pgmig.sh                        CLI
 CHANGELOG.txt                   버전별 변경 내역
+manifest.json                   지원 PG 범위, 필요한 rpm (pg_project 의 pg_download.sh 가 읽음)
 conf/pgmig.conf.example         설정 예시
 conf/pgmig.conf.oracle-test     오라클 테스트용 설정
 sql/core.sql                    공통부 (DDL 큐, 청크 태스크, 이관/검증 워커, diff, 수동 가이드)

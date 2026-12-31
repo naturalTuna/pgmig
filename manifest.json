@@ -1,0 +1,21 @@
+{
+  "module": "pgmig",
+  "version": "1.1.0",
+  "description": "FDW 기반 이기종 DB -> PostgreSQL 마이그레이션 툴",
+  "entry": "pgmig.sh",
+  "_requires_comment": "pg = 테스트한 target PostgreSQL 메이저 범위. rpm 은 fdw/build.sh 용 (libnsl 은 --client 19). oracle_fdw / Instant Client 는 fdw/download.sh 가 받음",
+  "requires": {
+    "pg": {
+      "min": 15,
+      "max": 19
+    },
+    "rpm": [
+      "gcc",
+      "make",
+      "unzip",
+      "libaio",
+      "libnsl"
+    ],
+    "extensions": []
+  }
+}
