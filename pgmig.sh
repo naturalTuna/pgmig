@@ -216,6 +216,17 @@ EOF
   if [ "$SRC_TYPE" = oracle ]; then
     log "소스 접속 테스트"
     q "SELECT oracle_diag('pgmig_src')" || die "오라클 접속 실패. 접속 정보 수정 후 cleanup --force -> install 다시"
+    # NCHAR / NVARCHAR2 는 DB 문자셋과 별개(유니코드). oracle_fdw 는 기본으로 DB 문자셋을 거쳐 읽으므로
+    # 소스가 KO16MSWIN949 같은 문자셋이면 거기 없는 글자가 에러 없이 바뀜 (verify 도 같은 값으로 읽어서 못 잡음) -> nchar 옵션
+    local cs nchar=${ORA_NCHAR:-auto}
+    cs=$(q "SELECT pgmig.ora_charset()") || die "소스 문자셋 조회 실패"
+    case "$nchar" in
+      auto) if [ "$cs" = AL32UTF8 ]; then nchar=off; else nchar=on; fi ;;
+      on|off) ;;
+      *) die "ORA_NCHAR 는 auto | on | off" ;;
+    esac
+    [ "$nchar" = off ] || q "ALTER SERVER pgmig_src OPTIONS (ADD nchar 'true')"
+    log "소스 문자셋: $cs (NCHAR/NVARCHAR2 별도 변환: $nchar)"
   fi
   log "설치 완료"
 }

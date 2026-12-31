@@ -1268,6 +1268,16 @@ BEGIN
                  p_max_long::text);
 END $$;
 
+-- 소스 DB 문자셋 (예: AL32UTF8, KO16MSWIN949)
+CREATE FUNCTION pgmig.ora_charset() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  v text;
+BEGIN
+  CALL pgmig.ora_ft('ora_charset_q', 'cs text', 'SELECT value AS cs FROM nls_database_parameters WHERE parameter = ''NLS_CHARACTERSET''');
+  SELECT cs INTO v FROM pgmig.ora_charset_q;
+  RETURN v;
+END $$;
+
 -- 일관 읽기용 SCN (ORA_USE_SCN=on 일 때만). 한 번 구하면 config 에 고정
 CREATE FUNCTION pgmig.ora_scn() RETURNS text LANGUAGE plpgsql AS $$
 DECLARE

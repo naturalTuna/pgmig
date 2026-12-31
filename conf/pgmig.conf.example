@@ -48,4 +48,5 @@ ORA_PREFETCH=1000      # 한 번에 가져오는 행 수 (1~10240)
 ORA_MAX_LONG=32767     # LONG / LONG RAW / XMLTYPE 최대 길이. 넘으면 에러로 멈춤 (조용히 안 잘림)
 ORA_STRIP_ZEROS=off    # on = 문자열 안의 0x00 문자를 제거하고 이관 (데이터가 바뀌는 것이므로 기본 off)
 ORA_PARTITIONS=on      # on = 오라클 파티션 정의를 PostgreSQL 선언적 파티션으로 생성 / off = 일반 테이블로
+ORA_NCHAR=auto         # NCHAR/NVARCHAR2 를 DB 문자셋을 거치지 않고 읽기. auto = 소스가 AL32UTF8 이 아니면 on (느려짐). install 때만 적용
 ORA_ISOLATION_LEVEL=serializable
