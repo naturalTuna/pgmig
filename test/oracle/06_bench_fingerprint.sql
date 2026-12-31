@@ -25,6 +25,9 @@
 --     ymd / sod   DATE / TIMESTAMP               (연월일 숫자 합 / 하루 중 초 합 — 표기 기준이라 달력 차이와 무관)
 --     uymd/usod   TIMESTAMP WITH (LOCAL) TIME ZONE (UTC 로 바꾼 뒤)
 --     imon / isec INTERVAL YEAR TO MONTH / DAY TO SECOND
+--     해시는 UTF-8 바이트 기준. 소스가 12c 이상 + AL32UTF8 이면 STANDARD_HASH, 아니면(11g 또는 KO16MSWIN949 등)
+--     UTF-8 로 바꿔 해시하는 PGMIG_FP.H8_* 함수를 씀 -> DBMS_CRYPTO 권한이 필요하므로 먼저 SYSDBA 로 한 번:
+--       GRANT EXECUTE ON SYS.DBMS_CRYPTO TO SYSTEM WITH GRANT OPTION
 --     LONG / LONG RAW 는 함수에 못 넣어서 제외, 그 외 타입은 nn 만
 -- =====================================================================
 SET ECHO OFF
@@ -56,8 +59,31 @@ BEGIN EXECUTE IMMEDIATE 'DROP TABLE PGMIG_FP.FP PURGE'; EXCEPTION WHEN OTHERS TH
 CREATE TABLE PGMIG_FP.FP (OWNER VARCHAR2(128), TAB VARCHAR2(128), COL VARCHAR2(128), METRIC VARCHAR2(10), VAL VARCHAR2(400),
                           SECS NUMBER, CREATED DATE DEFAULT SYSDATE);
 
+-- 11g(STANDARD_HASH 없음) 또는 UTF-8 이 아닌 DB 용 해시 함수. 값마다 UTF-8 로 바꾼 뒤 MD5 앞 8자리
+VARIABLE fp_fn NUMBER
+DECLARE
+  cs VARCHAR2(40);
+BEGIN
+  SELECT value INTO cs FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET';
+  :fp_fn := CASE WHEN DBMS_DB_VERSION.VERSION >= 12 AND cs = 'AL32UTF8' THEN 0 ELSE 1 END;
+  IF :fp_fn = 1 THEN
+    BEGIN
+      EXECUTE IMMEDIATE 'GRANT EXECUTE ON SYS.DBMS_CRYPTO TO PGMIG_FP';
+    EXCEPTION WHEN OTHERS THEN
+      DBMS_OUTPUT.PUT_LINE('  실패: DBMS_CRYPTO 권한 없음. SYSDBA 로 GRANT EXECUTE ON SYS.DBMS_CRYPTO TO SYSTEM WITH GRANT OPTION 후 다시 (' || SQLERRM || ')');
+      RAISE;
+    END;
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE FUNCTION PGMIG_FP.H8_R(x RAW) RETURN NUMBER DETERMINISTIC AS BEGIN IF x IS NULL THEN RETURN NULL; END IF; RETURN TO_NUMBER(SUBSTR(RAWTOHEX(SYS.DBMS_CRYPTO.HASH(x, 2)), 1, 8), ''XXXXXXXX''); END;';
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE FUNCTION PGMIG_FP.H8_C(x VARCHAR2) RETURN NUMBER DETERMINISTIC AS BEGIN IF x IS NULL THEN RETURN NULL; END IF; RETURN PGMIG_FP.H8_R(UTL_I18N.STRING_TO_RAW(x, ''AL32UTF8'')); END;';
+    EXECUTE IMMEDIATE 'CREATE OR REPLACE FUNCTION PGMIG_FP.H8_N(x NVARCHAR2) RETURN NUMBER DETERMINISTIC AS BEGIN IF x IS NULL THEN RETURN NULL; END IF; RETURN PGMIG_FP.H8_R(UTL_I18N.STRING_TO_RAW(x, ''AL32UTF8'')); END;';
+  END IF;
+  DBMS_OUTPUT.PUT_LINE('  문자셋 ' || cs || ', 해시 ' || CASE :fp_fn WHEN 0 THEN 'STANDARD_HASH' ELSE 'PGMIG_FP.H8_* (UTF-8 변환)' END);
+END;
+/
+
 PROMPT == 지문 계산 (테이블마다 1번 스캔)
 DECLARE
+  fn CONSTANT PLS_INTEGER := :fp_fn;
   -- STANDARD_HASH(NULL) 은 NULL 이 아니라 빈 값의 해시(d41d8cd9...)를 돌려줌 -> NULL 은 합계에서 빼야 PG 쪽과 같음
   h8x CONSTANT VARCHAR2(200) := 'CASE WHEN {X} IS NOT NULL THEN TO_NUMBER(SUBSTR(RAWTOHEX(STANDARD_HASH({X}, ''MD5'')), 1, 8), ''XXXXXXXX'') END';
   TYPE t_vc IS TABLE OF VARCHAR2(4000) INDEX BY PLS_INTEGER;
@@ -69,8 +95,12 @@ DECLARE
 
   FUNCTION pgname(n VARCHAR2) RETURN VARCHAR2 IS
   BEGIN RETURN CASE WHEN n = UPPER(n) THEN LOWER(n) ELSE n END; END;
-  FUNCTION h8(x VARCHAR2) RETURN VARCHAR2 IS
-  BEGIN RETURN REPLACE(h8x, '{X}', x); END;   -- 컬럼 이름에 # 가 올 수 있어 {X} 사용
+  -- kind: C = VARCHAR2 계열 / N = NVARCHAR2 계열 / R = RAW, BLOB
+  FUNCTION h8(x VARCHAR2, kind VARCHAR2) RETURN VARCHAR2 IS
+  BEGIN
+    IF fn = 1 THEN RETURN 'PGMIG_FP.H8_' || kind || '(' || x || ')'; END IF;
+    RETURN REPLACE(h8x, '{X}', CASE kind WHEN 'N' THEN 'TO_CHAR(' || x || ')' ELSE x END);   -- 컬럼 이름에 # 가 올 수 있어 {X} 사용
+  END;
   PROCEDURE add_m(c VARCHAR2, m VARCHAR2, x VARCHAR2) IS
   BEGIN k := k + 1; e_col(k) := c; e_met(k) := m; e_sql(k) := x; END;
 BEGIN
@@ -88,6 +118,7 @@ BEGIN
         q  VARCHAR2(200) := '"' || c.column_name || '"';
         dt VARCHAR2(128) := c.data_type;
         ts VARCHAR2(400);
+        nk VARCHAR2(1) := CASE WHEN c.data_type IN ('NVARCHAR2', 'NCHAR', 'NCLOB') THEN 'N' ELSE 'C' END;
       BEGIN
         IF dt NOT IN ('LONG', 'LONG RAW') THEN
         add_m(c.column_name, 'nn', 'NVL(SUM(CASE WHEN ' || q || ' IS NOT NULL THEN 1 ELSE 0 END), 0)');
@@ -102,20 +133,20 @@ BEGIN
           add_m(c.column_name, 'fmax', 'MAX(CASE WHEN ' || q || ' IS NAN OR ' || q || ' IS INFINITE THEN NULL ELSE ' || q || ' END)');
         ELSIF dt IN ('VARCHAR2', 'NVARCHAR2', 'VARCHAR') THEN
           add_m(c.column_name, 'len',  'SUM(LENGTH4(' || q || '))');
-          add_m(c.column_name, 'hash', 'SUM(' || h8('TO_CHAR(' || q || ')') || ')');
+          add_m(c.column_name, 'hash', 'SUM(' || h8(q, nk) || ')');
         ELSIF dt IN ('CHAR', 'NCHAR') THEN
           add_m(c.column_name, 'clen',  'SUM(LENGTH4(RTRIM(' || q || ')))');
-          add_m(c.column_name, 'chash', 'SUM(' || h8('RTRIM(TO_CHAR(' || q || '))') || ')');
+          add_m(c.column_name, 'chash', 'SUM(' || h8('RTRIM(' || q || ')', nk) || ')');
         ELSIF dt IN ('CLOB', 'NCLOB') THEN
           add_m(c.column_name, 'llen',  'SUM(DBMS_LOB.GETLENGTH(' || q || '))');
-          add_m(c.column_name, 'lhead', 'SUM(' || h8('TO_CHAR(DBMS_LOB.SUBSTR(' || q || ', 1000, 1))') || ')');
-          add_m(c.column_name, 'ltail', 'SUM(' || h8('TO_CHAR(DBMS_LOB.SUBSTR(' || q || ', 1000, GREATEST(DBMS_LOB.GETLENGTH(' || q || ') - 999, 1)))') || ')');
+          add_m(c.column_name, 'lhead', 'SUM(' || h8('DBMS_LOB.SUBSTR(' || q || ', 1000, 1)', nk) || ')');
+          add_m(c.column_name, 'ltail', 'SUM(' || h8('DBMS_LOB.SUBSTR(' || q || ', 1000, GREATEST(DBMS_LOB.GETLENGTH(' || q || ') - 999, 1))', nk) || ')');
         ELSIF dt = 'BLOB' THEN
           add_m(c.column_name, 'blen',  'SUM(DBMS_LOB.GETLENGTH(' || q || '))');
-          add_m(c.column_name, 'bhead', 'SUM(' || h8('DBMS_LOB.SUBSTR(' || q || ', 2000, 1)') || ')');
+          add_m(c.column_name, 'bhead', 'SUM(' || h8('DBMS_LOB.SUBSTR(' || q || ', 2000, 1)', 'R') || ')');
         ELSIF dt = 'RAW' THEN
           add_m(c.column_name, 'blen',  'SUM(UTL_RAW.LENGTH(' || q || '))');
-          add_m(c.column_name, 'bhash', 'SUM(' || h8(q) || ')');
+          add_m(c.column_name, 'bhash', 'SUM(' || h8(q, 'R') || ')');
         ELSIF dt = 'DATE' OR (dt LIKE 'TIMESTAMP%' AND dt NOT LIKE '%TIME ZONE') THEN
           ts := 'CAST(' || q || ' AS TIMESTAMP(9))';
           add_m(c.column_name, 'ymd', 'SUM(EXTRACT(YEAR FROM ' || ts || ') * 10000 + EXTRACT(MONTH FROM ' || ts || ') * 100 + EXTRACT(DAY FROM ' || ts || '))');
@@ -190,11 +221,18 @@ SELECT owner, '#objects', LOWER(k), 'count', TO_CHAR(n) FROM (
      GROUP BY owner                                                       -- PK/UK 가 만든 인덱스 제외
   UNION ALL SELECT sequence_owner, 'sequence', COUNT(*) FROM dba_sequences WHERE sequence_owner IN (&&FP_OWNERS)
      AND sequence_name NOT LIKE 'ISEQ$$%' GROUP BY sequence_owner
-  UNION ALL SELECT owner, 'identity', COUNT(*) FROM dba_tab_identity_cols WHERE owner IN (&&FP_OWNERS) GROUP BY owner
   UNION ALL SELECT table_owner, 'partition', COUNT(*) FROM dba_tab_partitions WHERE table_owner IN (&&FP_OWNERS) GROUP BY table_owner
   UNION ALL SELECT owner, LOWER(object_type), COUNT(*) FROM dba_objects WHERE owner IN (&&FP_OWNERS)
      AND object_type IN ('VIEW', 'FUNCTION', 'PROCEDURE', 'PACKAGE', 'TRIGGER') GROUP BY owner, object_type
 );
+-- identity 뷰는 12c 부터
+BEGIN
+  IF DBMS_DB_VERSION.VERSION >= 12 THEN
+    EXECUTE IMMEDIATE q'[INSERT INTO PGMIG_FP.FP (OWNER, TAB, COL, METRIC, VAL)
+      SELECT owner, '#objects', 'identity', 'count', TO_CHAR(COUNT(*)) FROM dba_tab_identity_cols WHERE owner IN (&&FP_OWNERS) GROUP BY owner]';
+  END IF;
+END;
+/
 -- 시퀀스 다음 값 (identity 내부 시퀀스 제외)
 INSERT INTO PGMIG_FP.FP (OWNER, TAB, COL, METRIC, VAL)
 SELECT sequence_owner, '#sequences', LOWER(sequence_name), 'last', TO_CHAR(last_number)
@@ -202,17 +240,19 @@ SELECT sequence_owner, '#sequences', LOWER(sequence_name), 'last', TO_CHAR(last_
 COMMIT;
 
 PROMPT == CSV 저장: bench_fp_oracle.csv
-SET MARKUP CSV ON QUOTE ON
+-- SET MARKUP CSV 는 12.2 의 sqlplus 부터라 직접 만듦 (11g 서버의 sqlplus 로도 되게)
 SET TERMOUT OFF
-SET HEADING ON
-SET PAGESIZE 50000
-SET NEWPAGE NONE
-SET LINESIZE 32767
+SET HEADING OFF
+SET PAGESIZE 0
+SET LINESIZE 4000
 SET TRIMSPOOL ON
 SPOOL bench_fp_oracle.csv
-SELECT owner, tab, col, metric, val FROM PGMIG_FP.FP ORDER BY owner, tab, col NULLS FIRST, metric;
+PROMPT "OWNER","TAB","COL","METRIC","VAL"
+SELECT '"' || owner || '","' || REPLACE(tab, '"', '""') || '","' || REPLACE(col, '"', '""') || '","' || metric || '","' || REPLACE(val, '"', '""') || '"'
+  FROM PGMIG_FP.FP ORDER BY owner, tab, col NULLS FIRST, metric;
 SPOOL OFF
-SET MARKUP CSV OFF
+SET HEADING ON
+SET LINESIZE 200
 SET TERMOUT ON
 SET PAGESIZE 50
 SET FEEDBACK ON

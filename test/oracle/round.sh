@@ -169,14 +169,27 @@ load() {
   echo "  $((SECONDS - t0))초 걸림"
 
   echo "== 확인"
-  local e inv ct cv
-  e=$(grep -cE 'ORA-[0-9]+|SP2-[0-9]+|^ +SKIP ' "$WORK/load.log")
+  local e inv ct cv skip strict st
+  # 12.2 이상 + 파티션 옵션이면 빠지는 케이스가 없어야 함. 11g / 파티션 없는 에디션이면 SKIP 된 만큼 테이블 수를 빼고 확인
+  strict=$(num "SELECT CASE WHEN (SELECT value FROM v\$option WHERE parameter = 'Partitioning') = 'TRUE'
+                             AND (SELECT MAX(TO_NUMBER(REGEXP_SUBSTR(version, '^[0-9]+\.[0-9]+'), '999.99', 'NLS_NUMERIC_CHARACTERS=''.,''')) FROM v\$instance) >= 12.2 THEN 1 ELSE 0 END FROM DUAL;")
+  skip=$(grep -cE '^ +SKIP ' "$WORK/load.log")
+  e=$(grep -vE '^ +SKIP ' "$WORK/load.log" | grep -cE 'ORA-[0-9]+|SP2-[0-9]+')
   ct=$(num "SELECT COUNT(*) FROM dba_tables WHERE owner IN ($owners);")
   cv=$(num "SELECT COUNT(*) FROM dba_views WHERE owner IN ($owners);")
   inv=$(num "SELECT COUNT(*) FROM dba_objects WHERE owner IN ($owners) AND status <> 'VALID';")
   chk() { if [[ "$2" == "$3" ]]; then echo "  [PASS] $1: $2"; else echo "  [FAIL] $1: $2 (기대 $3)"; bad=1; fi; }
-  chk "에러/SKIP 줄" "$e" 0; chk "테이블" "$ct" "$tabs"; chk "뷰" "$cv" "$views"; chk "INVALID 객체" "$inv" 0
-  [[ "$e" == 0 ]] || grep -nE 'ORA-[0-9]+|SP2-[0-9]+|^ +SKIP ' "$WORK/load.log" | head -20 | sed 's/^/    /'
+  if [[ "$strict" == 1 ]]; then
+    chk "SKIP 줄" "$skip" 0
+  else
+    # 테이블 생성이 SKIP 된 개수 (데이터 적재 / 인덱스 / 일반 테이블로 대체한 것은 제외)
+    st=$(grep -E '^ +SKIP ' "$WORK/load.log" | grep -vcE '^ +SKIP +([^:]* data|bitmap index [^:]*|BENCH_[^:]*|IX_[^:]*) :')
+    tabs=$((tabs - st))
+    echo "  [참고] 이 버전/에디션에 없는 기능으로 SKIP: ${skip}줄 (테이블 ${st}개 제외)"
+    grep -E '^ +SKIP ' "$WORK/load.log" | cut -c1-110 | sed 's/^/    /'
+  fi
+  chk "에러 줄" "$e" 0; chk "테이블" "$ct" "$tabs"; chk "뷰" "$cv" "$views"; chk "INVALID 객체" "$inv" 0
+  [[ "$e" == 0 && ( "$strict" == 0 || "$skip" == 0 ) ]] || grep -nE 'ORA-[0-9]+|SP2-[0-9]+|^ +SKIP ' "$WORK/load.log" | head -20 | sed 's/^/    /'
   status
   [[ $bad == 0 ]] || { echo; die "${n}회차 적재에 문제가 있음. 위 [FAIL] 과 $WORK/load.log 를 확인 (pgmig 이관은 아직 하지 말 것)"; }
   fingerprint
