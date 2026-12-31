@@ -7,6 +7,11 @@
 --   결과: 항목별 PASS / FAIL / SKIP(오라클 에디션에서 해당 객체가 안 만들어진 경우)
 -- =====================================================================
 \pset pager off
+-- 소스 문자셋이 AL32UTF8 이 아니면 -v charset=KO16MSWIN949 처럼 넘길 것 (소스에 저장될 때 이미 바뀐 글자는 SKIP)
+\if :{?charset}
+\else
+  \set charset AL32UTF8
+\endif
 CREATE OR REPLACE FUNCTION pg_temp.cnt(r text) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE n bigint;
 BEGIN
@@ -49,10 +54,10 @@ WITH checks(grp, item, expected, actual) AS (
                  ('app.ref_child', 0), ('app.list_multi', 0)) v(r, e)
   UNION ALL
   -- 4. 실패해야 하는 DDL (수동 가이드 대상)
-  SELECT '4.DDL실패', o, 'failed', coalesce((SELECT string_agg(status, ',') FROM pgmig.ddl WHERE object = o), '없음')
-    FROM (VALUES ('pk app.coll_t.dept'), ('pk app.sales_interval.pk_sales_interval'), ('unique app.uq_noval.uq_noval_code'),
-                 ('index app.emp.emp_ename_substrb_ix'),
-                 ('fk app.sales_note.fk_note_sale')) v(o)
+  SELECT '4.DDL실패', o, 'failed', CASE WHEN to_regclass(r) IS NOT NULL THEN coalesce((SELECT string_agg(status, ',') FROM pgmig.ddl WHERE object = o), '없음') END
+    FROM (VALUES ('pk app.coll_t.dept', 'app.coll_t'), ('pk app.sales_interval.pk_sales_interval', 'app.sales_interval'),
+                 ('unique app.uq_noval.uq_noval_code', 'app.uq_noval'), ('index app.emp.emp_ename_substrb_ix', 'app.emp'),
+                 ('fk app.sales_note.fk_note_sale', 'app.sales_note')) v(o, r)
   UNION ALL
   SELECT '4.DDL실패', '그 외 실패 DDL 개수', '0',
          (SELECT count(*) FROM pgmig.ddl WHERE status = 'failed' AND object NOT IN
@@ -76,7 +81,7 @@ WITH checks(grp, item, expected, actual) AS (
   -- 7. 값 확인 (타입 변환)
   SELECT '7.값', '빈 문자열 -> NULL (all_types id=1 c_varchar2)', 'NULL',
          pg_temp.val('SELECT coalesce(c_varchar2, ''NULL'') FROM app.all_types WHERE id = 1')
-  UNION ALL SELECT '7.값', '이모지/한글 (id=3)', 'emoji 😀 3', pg_temp.val('SELECT c_varchar2 FROM app.all_types WHERE id = 3')
+  UNION ALL SELECT '7.값', '이모지/한글 (id=3)', 'emoji 😀 3', CASE WHEN :'charset' = 'AL32UTF8' THEN pg_temp.val('SELECT c_varchar2 FROM app.all_types WHERE id = 3') END
   UNION ALL SELECT '7.값', '기원전 DATE (id=6)', '4000-01-01 12:30:45 BC', pg_temp.val('SELECT c_date::text FROM app.all_types WHERE id = 6')
   UNION ALL SELECT '7.값', 'DATE 9999-12-31 (id=7)', '9999-12-31 23:59:59', pg_temp.val('SELECT c_date::text FROM app.all_types WHERE id = 7')
   UNION ALL SELECT '7.값', 'BINARY_FLOAT NaN (id=5)', 'NaN', pg_temp.val('SELECT c_bfloat::text FROM app.all_types WHERE id = 5')

@@ -199,7 +199,10 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       FDW 의 타입 변환 자체가 틀린 경우(예: 문자셋 변환)는 같은 값으로 보임
       -> 그래서 오라클이 직접 계산한 컬럼별 해시/합계와 비교하는 채점기를 따로 둠
          (test/oracle/06_bench_fingerprint.sql + bench/fingerprint_pg.sql, FP_OWNERS 만 바꾸면 실제 스키마에도 사용 가능)
+         11g 이거나 문자셋이 AL32UTF8 이 아니면 먼저 SYSDBA 로 GRANT EXECUTE ON SYS.DBMS_CRYPTO TO SYSTEM WITH GRANT OPTION
          19c(AL32UTF8) 테스트 데이터에서는 한글/이모지/LOB/숫자 경계값 모두 일치. 다른 문자셋의 소스는 꼭 채점해 볼 것
+    - 소스가 AL32UTF8 이 아닐 때(KO16MSWIN949 등): NCHAR/NVARCHAR2 는 install 이 oracle_fdw 의 nchar 옵션을 켜서 따로 변환함
+      (ORA_NCHAR=auto). 끄면 그 문자셋에 없는 글자가 에러 없이 바뀌고, verify 는 양쪽을 같은 값으로 봐서 못 잡음
     - PK 없는 테이블은 diff 불가. 청크 분할은 SPLIT_COLS 로 컬럼을 지정했을 때만 (아니면 통째로 이관·검증·재이관)
     - 문자 PK(VARCHAR2/CHAR)는 양쪽 모두 바이트 순서로 비교해서 나눔. 경계값은 ASCII 만 사용
       한글로만 시작하는 PK, NVARCHAR2, NLS_COMP 가 BINARY 가 아닌 소스는 1청크 (대형이면 WARN -> SPLIT_COLS 지정)
@@ -373,7 +376,9 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - PostgreSQL 19 로 실제 오라클 이관 (오라클 없이 되는 테스트 전부와 oracle_fdw 2.9.0 의 PG 쪽 컴파일은 19.0 에서 통과)
   - Instant Client 19 (fdw/download.sh --client 19) 로 구버전 오라클 접속
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
-  - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
+  - 11g, KO16MSWIN949, 21c: 자동 테스트는 준비됨 (Actions 의 oracle-xe, 수동 실행). 아직 결과 없음
+    XE 는 데이터가 12GB 정도까지고, 11g XE 는 파티션 / 비트맵 인덱스가 없어 그 케이스는 빠짐
+  - 12c / 18c / 23ai, SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인
     (그때는 ORA 번호가 저장되지 않았음. 지금은 청크 에러에 같이 남음)
