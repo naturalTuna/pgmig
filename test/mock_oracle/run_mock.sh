@@ -56,6 +56,21 @@ SQL
 "$M" index || true
 "$M" fk || true
 "$M" view || true
+# DATE 분할 경계: 오라클 쪽 TO_DATE 와 PG 쪽 조건이 같은 시각이어야 함 (끝자리 오차가 있는 값 포함)
+bad=$("${P[@]}" -At -d $DB <<'SQL'
+INSERT INTO pgmig.columns (table_id, pos, src_col, tgt_col, src_type, tgt_type)
+  SELECT min(id), 999, 'DT_TEST', 'dt_test', 'DATE', 'timestamp(0)' FROM pgmig.tables;
+SELECT count(*)
+  FROM (VALUES (1710067200::numeric), (1710067200.0000000001), (1710067199.9999999999), (1710067200.4), (-1.0000000001)) v(x),
+       LATERAL (SELECT substring(pgmig.ora_bound_lit((SELECT min(id) FROM pgmig.tables), 'dt_test', 'time', x) FROM '\d{4}-\d\d-\d\d \d\d:\d\d:\d\d')::timestamp AS o,
+                       pgmig.epoch_ts(x)::timestamp AS p) b
+ WHERE NOT (o >= p AND o - p < interval '1 second');
+DELETE FROM pgmig.columns WHERE tgt_col = 'dt_test';
+SQL
+)
+[ "$bad" = "0" ] || { echo "[FAIL] DATE 분할 경계가 어긋남: $bad"; exit 1; }
+echo "[PASS] DATE 분할 경계"
+
 "$M" report "$WORK/report.txt"
 
 # SPLIT_COLS / 이관 기간 중 변경분(sync) 이 오라클로 보내는 범위 조건 점검 (PG 쪽 pgmig.cond 와 같은 범위여야 함)
