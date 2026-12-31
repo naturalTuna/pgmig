@@ -275,6 +275,8 @@ $$;
 -- 경계값 리터럴 (오라클 쪽). pgmig.cond 의 PG 쪽 조건과 같은 시각을 가리켜야 함
 --   DATE(-> timestamp(0)) 컬럼은 TO_DATE (TIMESTAMP 리터럴과 비교하면 DATE 컬럼이 변환돼서 인덱스를 못 탐)
 --   DATE 값은 초 단위라 col >= x  ==  col >= ceil(x)
+--   오라클이 (DATE - DATE) * 86400 으로 구한 값에는 1710067200.0000000001 같은 끝자리 오차가 있음
+--     -> PG 쪽 조건과 똑같이 마이크로초로 맞춘 뒤에 올림 (그냥 ceil 하면 1초 뒤로 밀려 경계 행이 옆 청크로 감)
 CREATE FUNCTION pgmig.ora_bound_lit(p_table int, p_col text, p_kind text, p_v numeric) RETURNS text
 LANGUAGE sql STABLE AS $$
 SELECT CASE
@@ -282,7 +284,7 @@ SELECT CASE
   WHEN c.tgt_type ~ '^timestamptz'
     THEN format('TIMESTAMP ''%s +00:00''', to_char(pgmig.epoch_ts(p_v), 'YYYY-MM-DD HH24:MI:SS.US'))
   WHEN c.tgt_type ~ '^timestamp\(0\)'
-    THEN format('TO_DATE(''%s'', ''YYYY-MM-DD HH24:MI:SS'')', to_char(pgmig.epoch_ts(ceil(p_v)), 'YYYY-MM-DD HH24:MI:SS'))
+    THEN format('TO_DATE(''%s'', ''YYYY-MM-DD HH24:MI:SS'')', to_char(date_trunc('second', pgmig.epoch_ts(p_v) + interval '0.999999 second'), 'YYYY-MM-DD HH24:MI:SS'))
   ELSE format('TIMESTAMP ''%s''', to_char(pgmig.epoch_ts(p_v), 'YYYY-MM-DD HH24:MI:SS.US')) END
   FROM pgmig.columns c WHERE c.table_id = p_table AND c.tgt_col = p_col
 $$;
