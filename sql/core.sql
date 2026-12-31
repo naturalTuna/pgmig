@@ -898,6 +898,7 @@ DECLARE
   v_cond text;
   v_rows bigint;
   v_err  text;
+  v_det  text;
 BEGIN
   LOOP
     UPDATE pgmig.tasks SET status = 'running', started = clock_timestamp(), finished = NULL, error = NULL,
@@ -930,7 +931,9 @@ BEGIN
                      v_rel, v_cols, v_cols, 't' || t.table_id, v_cond);
       GET DIAGNOSTICS v_rows = ROW_COUNT;
     EXCEPTION WHEN OTHERS THEN
-      v_err := SQLERRM;
+      -- FDW 는 소스 DB 의 에러(ORA-xxxxx)를 DETAIL 로 줌 -> 같이 남겨야 원인을 알 수 있음
+      GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT, v_det = PG_EXCEPTION_DETAIL;
+      v_err := v_err || coalesce(' / ' || nullif(btrim(v_det), ''), '');
     END;
 
     UPDATE pgmig.tasks
@@ -966,6 +969,7 @@ DECLARE
   s_hash numeric;
   t_hash numeric;
   v_err  text;
+  v_det  text;
 BEGIN
   IF p_mode NOT IN ('count', 'full') THEN
     RAISE EXCEPTION '검증 모드는 count 또는 full';
@@ -997,7 +1001,9 @@ BEGIN
           INTO t_cnt, t_hash;
       END IF;
     EXCEPTION WHEN OTHERS THEN
-      v_err := SQLERRM;
+      -- FDW 는 소스 DB 의 에러(ORA-xxxxx)를 DETAIL 로 줌 -> 같이 남겨야 원인을 알 수 있음
+      GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT, v_det = PG_EXCEPTION_DETAIL;
+      v_err := v_err || coalesce(' / ' || nullif(btrim(v_det), ''), '');
     END;
 
     UPDATE pgmig.tasks

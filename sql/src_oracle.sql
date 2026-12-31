@@ -600,7 +600,8 @@ BEGIN
          || '; ALTER TABLE ' || pgmig.rel(t.id) || ' ADD COLUMN ' || quote_ident(pgmig.tgt_name(c.column_name))
          || ' <타입> GENERATED ALWAYS AS (' || coalesce(pgmig.ora_expr(btrim(c.data_default)), '?') || ') STORED;'
     FROM pgmig.oc_columns c JOIN pgmig.tables t ON t.src_schema = c.owner AND t.src_table = c.table_name
-   WHERE c.virtual_column = 'YES';
+   -- XMLTYPE 은 실제 데이터가 있는 컬럼인데도 딕셔너리에 VIRTUAL_COLUMN = YES 로 나옴 (저장은 숨은 컬럼) -> 제외
+   WHERE c.virtual_column = 'YES' AND c.data_type !~ '(^|\.)XMLTYPE$';
 
   INSERT INTO pgmig.issues (level, object, msg)
   SELECT 'WARN', c.owner || '.' || c.table_name || '.' || c.column_name,
