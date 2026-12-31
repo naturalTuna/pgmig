@@ -259,11 +259,12 @@ $$ SELECT CASE WHEN p_type ~ '^(smallint|integer|bigint|date|timestamp\(0\)( wit
                  OR p_type ~ '^numeric\(\d+(,\s*0)?\)$' THEN 1 ELSE 0.000001 END $$;
 
 -- 분할 컬럼 (target 쪽 비교용). 문자는 오라클과 같은 바이트 순서로 비교해야 함
+--   (datlocprovider 는 PG15 부터 있는 컬럼이라 to_jsonb 로 읽음)
 --   DB 정렬이 이미 C 면 COLLATE 를 안 붙임 (붙이면 PK 인덱스를 못 씀)
 CREATE FUNCTION pgmig.split_ref(p_col text, p_kind text) RETURNS text
 LANGUAGE sql STABLE AS
-$$ SELECT quote_ident(p_col) || CASE WHEN p_kind = 'text' AND (SELECT datcollate NOT IN ('C', 'POSIX') OR datlocprovider <> 'c'
-                                                                 FROM pg_database WHERE datname = current_database())
+$$ SELECT quote_ident(p_col) || CASE WHEN p_kind = 'text' AND (SELECT d.datcollate NOT IN ('C', 'POSIX') OR coalesce(to_jsonb(d) ->> 'datlocprovider', 'c') <> 'c'
+                                                                 FROM pg_database d WHERE datname = current_database())
                                      THEN ' COLLATE "C"' ELSE '' END $$;
 
 -- 문자 분할 테이블은 target 범위 조회에 바이트 순서 인덱스가 필요 (없으면 청크마다 전체를 읽음). cleanup 이 지움
