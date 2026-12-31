@@ -1328,6 +1328,7 @@ $$;
 CREATE FUNCTION pgmig.ora_bound_lit(p_table int, p_col text, p_kind text, p_v numeric) RETURNS text
 LANGUAGE sql STABLE AS $$
 SELECT CASE
+  WHEN p_kind = 'text' THEN pgmig.bound_lit(p_v, p_kind)                    -- 경계값에 따옴표/역슬래시는 없음
   WHEN p_kind IS DISTINCT FROM 'time' THEN p_v::text
   WHEN c.tgt_type ~ '^timestamptz'
     THEN format('TIMESTAMP ''%s +00:00''', to_char(pgmig.epoch_ts(p_v), 'YYYY-MM-DD HH24:MI:SS.US'))
@@ -1394,6 +1395,27 @@ BEGIN
   RETURN r[2:];
 END $$;
 
+-- 문자 PK 분위수 경계. 비교가 바이트 순서(NLS_COMP=BINARY, 오라클 기본)일 때만
+CREATE FUNCTION pgmig.src_oracle_tbounds(p_table int, p_col text, p_n int) RETURNS text[] LANGUAGE plpgsql AS $$
+DECLARE
+  nm text := 'tb_' || pg_backend_pid();
+  c  text := pgmig.ora_src_col(p_table, p_col);
+  r  text[];
+BEGIN
+  EXECUTE format('DROP FOREIGN TABLE IF EXISTS pgmig_stage.%I', nm);
+  EXECUTE format('CREATE FOREIGN TABLE pgmig_stage.%I (b varchar(4000)) SERVER pgmig_src OPTIONS (table %L, readonly ''true'')', nm,
+                 '(SELECT value AS b FROM nls_session_parameters WHERE parameter = ''NLS_COMP'')');
+  EXECUTE format('SELECT array_agg(b) FROM pgmig_stage.%I', nm) INTO r;
+  EXECUTE format('DROP FOREIGN TABLE pgmig_stage.%I', nm);
+  IF r[1] IS DISTINCT FROM 'BINARY' THEN RAISE EXCEPTION 'NLS_COMP=% (BINARY 가 아니면 문자 범위로 나누지 않음)', r[1]; END IF;
+  EXECUTE format('CREATE FOREIGN TABLE pgmig_stage.%I (b varchar(4000)) SERVER pgmig_src OPTIONS (table %L, readonly ''true'')', nm,
+                 format('(SELECT MIN(v) AS b FROM (SELECT %1$s AS v, NTILE(%2$s) OVER (ORDER BY %1$s) AS t FROM %3$s WHERE %1$s IS NOT NULL) GROUP BY t)',
+                        c, p_n, pgmig.ora_from(p_table)));
+  EXECUTE format('SELECT array_agg(DISTINCT b ORDER BY b) FROM (SELECT b COLLATE "C" AS b FROM pgmig_stage.%I) x', nm) INTO r;
+  EXECUTE format('DROP FOREIGN TABLE pgmig_stage.%I', nm);
+  RETURN r[2:];
+END $$;
+
 -- stage foreign table DDL (컬럼은 column_id 순서 = oracle_fdw 매칭 순서)
 --   p_name / p_where 를 주면 그 조건을 오라클 쿼리 안에 넣은 청크 전용 테이블
 CREATE FUNCTION pgmig.ora_stage_sql(p_table int, p_name text, p_where text) RETURNS text LANGUAGE plpgsql AS $$
@@ -1454,14 +1476,15 @@ BEGIN
                 pgmig.cfg('ora_prefetch', '1000'), pgmig.cfg('ora_max_long', '32767'));
 END $$;
 
+-- 문자 PK 로 나눈 청크도 조건을 오라클 쿼리 안에 넣음 (oracle_fdw 가 문자 범위 조건을 소스로 보내는지에 기대지 않음)
 -- DATE 컬럼으로 나눈 청크는 조건을 오라클 쿼리 안에 TO_DATE 로 직접 넣음
 --   oracle_fdw 는 timestamp 조건을 CAST('..' AS TIMESTAMP) 로 보내는데, DATE 컬럼과 비교하면 오라클이 컬럼을 변환해서
 --   인덱스와 파티션 프루닝을 못 씀 -> 청크마다 테이블 전체를 읽음 (실제 19c 에서 확인)
 CREATE FUNCTION pgmig.src_oracle_chunk_sql(t pgmig.tasks) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
-  IF t.split_kind = 'time' AND (t.lo IS NOT NULL OR t.hi IS NOT NULL)
-     AND EXISTS (SELECT FROM pgmig.columns c
-                  WHERE c.table_id = t.table_id AND c.tgt_col = t.pk_col AND c.src_type = 'DATE') THEN
+  IF (t.lo IS NOT NULL OR t.hi IS NOT NULL)
+     AND (t.split_kind = 'text' OR (t.split_kind = 'time' AND EXISTS (SELECT FROM pgmig.columns c
+                  WHERE c.table_id = t.table_id AND c.tgt_col = t.pk_col AND c.src_type = 'DATE'))) THEN
     RETURN pgmig.ora_stage_sql(t.table_id, 'c' || t.id, pgmig.ora_cond(t.table_id, t.pk_col, t.lo, t.hi, t.split_kind));
   END IF;
   RETURN NULL;

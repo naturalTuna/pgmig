@@ -91,8 +91,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 4. 정합성을 어떻게 보장하나
 ---------------------------------------------------------------------
 (1) 청크 = 이관/검증/재이관의 단위
-    숫자 PK (단일, 또는 복합 PK 의 숫자 선두 컬럼) 테이블은 CHUNK_ROWS 단위 범위로 쪼개고,
-    SPLIT_COLS 로 지정한 테이블은 그 날짜/숫자 컬럼으로 쪼개고 (아래 (7)),
+    숫자/문자 PK (복합 PK 는 선두 컬럼) 테이블은 CHUNK_ROWS 단위 범위로 쪼개고,
+    SPLIT_COLS 로 지정한 테이블은 그 날짜/숫자/문자 컬럼으로 쪼개고 (아래 (7)),
     나머지는 테이블 통째로 1청크 (CHUNK_ROWS x 2 보다 크면 analyze/schema 단계에서 WARN).
     경계값은 CHUNK_SPLIT=quantile(기본) 이면 소스에서 PK 분위수(NTILE)로 정함
       -> ID 가 1~29000 + 1조 근처처럼 치우쳐도 청크 크기가 고름 (균등 분할이면 한 청크에 몰림)
@@ -184,8 +184,10 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
          (test/oracle/06_bench_fingerprint.sql + bench/fingerprint_pg.sql, FP_OWNERS 만 바꾸면 실제 스키마에도 사용 가능)
          19c(AL32UTF8) 테스트 데이터에서는 한글/이모지/LOB/숫자 경계값 모두 일치. 다른 문자셋의 소스는 꼭 채점해 볼 것
     - PK 없는 테이블은 diff 불가. 청크 분할은 SPLIT_COLS 로 컬럼을 지정했을 때만 (아니면 통째로 이관·검증·재이관)
-    - 문자 PK(VARCHAR2 등) 테이블도 1청크. 오라클 정렬(NLS)과 PG collation 이 달라
-      청크 경계가 양쪽에서 다르게 잘릴 수 있어 아직 분할하지 않음 (대형이면 WARN -> SPLIT_COLS 로 날짜/숫자 컬럼 지정)
+    - 문자 PK(VARCHAR2/CHAR)는 양쪽 모두 바이트 순서로 비교해서 나눔. 경계값은 ASCII 만 사용
+      한글로만 시작하는 PK, NVARCHAR2, NLS_COMP 가 BINARY 가 아닌 소스는 1청크 (대형이면 WARN -> SPLIT_COLS 지정)
+      DB 정렬이 C 가 아니면 verify/repair 전에 임시 인덱스 pgmig_tx_<번호> 를 만듦 (디스크 여유 필요, cleanup 이 지움)
+      sync 때 신규 행은 해당 청크를 통째로 다시 옮겨서 반영 (숫자/날짜처럼 새 청크로 분리하지 않음)
     - repair 는 FK/트리거를 끈 상태(session_replication_role=replica)로 지웠다 다시 넣음
       -> 끝나고 관련 FK 의 고아 행을 자동 검사해서 있으면 WARN + 이슈 기록 (차단은 안 함)
 
@@ -317,15 +319,17 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
   - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
   - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
-  - 뷰 변환 + 비교    3회차 데이터: 뷰 12개 중 11개 생성(PIVOT 은 당시 미지원), viewcheck 로 11개 모두 오라클 뷰와 전 행 일치
-                      (확인된 변환: (+) 조인, NVL, NVL2, ADD_MONTHS, TRUNC(SYSDATE), 스키마/한글 이름)
+  - 뷰 변환 + 비교    3회차 데이터: 뷰 12개 모두 생성, viewcheck 로 12개 모두 오라클 뷰와 전 행 일치
+                      1회차 데이터: 20개 중 17개 생성, 16개 일치 (v_dual 은 SYSDATE 라 1초 차이)
+                      (확인된 변환: (+) 조인, CONNECT BY PRIOR + LEVEL, PIVOT, DECODE, ROWNUM, LISTAGG, NVL, NVL2, ADD_MONTHS,
+                       TRUNC(날짜), MINUS, ||, 스키마/한글 이름)
 
 오라클 없이 돌리는 자동 테스트
-  - test/selftest.sh (PG16 + postgres_fdw) 68개 항목 통과
+  - test/selftest.sh (PG16 + postgres_fdw) 74개 항목 통과
       install ~ cleanup 전체 흐름, 병렬 청크 이관, count/full 검증, 누락·변조·초과 탐지,
       diff, repair, 중단된 청크 재시도, cleanup 게이트,
       PK 치우침 분위수 분할(최대 청크 29000 -> 10000행), 복합 PK 선두 컬럼 분할,
-      문자 PK 대형 테이블 WARN, repair 후 FK 고아 행 검출,
+      문자 PK 분할(대소문자/기호/한글/CHAR 공백), ASCII 경계를 못 만들면 WARN, repair 후 FK 고아 행 검출,
       마감 graceful stop (conf/옵션, 진행 중 청크 커밋, 평균 소요시간 기반 청크 건너뛰기, 다음 실행 이어가기),
       SPLIT_COLS (문자 PK 테이블을 시각 컬럼으로 / PK 없는 테이블을 중복·NULL 있는 숫자 컬럼으로),
       sync (PK·시각 범위 밖 신규 행 -> 새 청크, 기존 범위 UPDATE/DELETE -> verify+redo, 소스와 전 컬럼 해시 일치)
@@ -337,7 +341,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
-  - CONNECT BY, PIVOT, DECODE, ROWNUM, LISTAGG, TRUNC(컬럼) 등 나머지 SQL 변환의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
+  - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
+  - 문자 PK 분할의 실제 오라클 실행 (지금은 PostgreSQL 끼리만 확인: 기본 / ICU ko / C 정렬)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인
