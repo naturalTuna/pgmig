@@ -9,7 +9,7 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 - 필요한 것: bash, psql 뿐 (python/perl 의존성 없음 -> 폐쇄망에 그대로 반입)
 - 로직은 전부 target DB 안의 pgmig 스키마(PL/pgSQL)에 들어감 -> cleanup 하면 같이 사라짐
 - 소스 종류별 차이는 sql/src_<type>.sql 플러그인으로 분리
-    oracle   : 실사용 대상 (oracle_fdw)
+    oracle   : 실사용 대상 (oracle_fdw). Oracle 19c -> PostgreSQL 18 로 검증 (7장)
     postgres : selftest 용 (postgres_fdw)
 - 자동으로 못 하는 건 "시도 -> 실패 -> 리포트에 원인/가이드/고칠 SQL" 로 넘김
 
@@ -25,9 +25,9 @@ sql/src_postgres.sql            PostgreSQL 플러그인 (selftest 용)
 test/selftest.sh                PG->PG 로 코어 흐름(이관/검증/불일치/재이관/삭제) 점검
 test/mock_oracle/               오라클 없이 오라클 플러그인 변환 로직 점검 (가짜 딕셔너리)
 test/oracle/                    실제 오라클로 하는 테스트 (데이터 생성 스크립트, 시나리오, 결과 확인)
-                                -> test/oracle/README_TEST.txt 부터 읽을 것
+                                -> test/oracle/ROUNDS.txt 부터 읽을 것 (README_TEST.txt 는 1회차 상세)
 test/oracle/ROUNDS.txt          실제 오라클 테스트 3회차 진행법 (round.sh 로 지우고 넣고 확인)
-bench/RESULT_oracle19c.txt      실제 오라클 19c 실측 결과 (pgmig / ora2pg)
+bench/RESULT_oracle19c.txt      실제 오라클 19c 실측 결과 (3회차 전체 + ora2pg 비교)
 test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 속도·정확도 비교
                                 (비교용 데이터, 툴과 무관한 지문 채점기) -> bench/ORACLE_BENCH_GUIDE.txt
 
@@ -145,7 +145,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       - 숫자 PK 가 있는 테이블에 지정하면 PK 대신 그 컬럼으로 분할
       - schema(청크 계획) 전에 설정. 이미 계획된 테이블은 다시 계획하지 않음
       - 날짜 경계는 UTC epoch 로 계산해서 양쪽에 같은 시각 리터럴로 보냄
-        (오라클 DATE 컬럼은 TO_DATE 로 보내 인덱스를 탈 수 있게)
+        (오라클 DATE 컬럼은 TO_DATE 로 보내 인덱스를 탈 수 있게. 19c 실행 계획으로 확인.
+         청크 하나가 테이블의 큰 비율이면 오라클이 비용상 풀스캔을 고를 수 있음)
       - 소스에 그 컬럼 인덱스가 없으면 청크마다 소스 풀스캔. 대형이면 인덱스 있는 컬럼을 고를 것
       - target 에도 그 컬럼 인덱스가 없으면 verify/sync 가 청크마다 target 풀스캔
         -> 오래 걸리면 target 에 임시 인덱스를 만들어 두고 끝나고 지울 것 (PK 가 아니므로 index 단계에서 안 만들어짐)
@@ -177,7 +178,9 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 한계 (알고 쓸 것)
     - full 검증은 "FDW 가 읽어준 값" 끼리 비교함. 즉 적재 누락/중복/변조는 잡지만,
       FDW 의 타입 변환 자체가 틀린 경우(예: 문자셋 변환)는 같은 값으로 보임
-      -> 한글/특수문자 컬럼은 소스 툴(sqlplus)로 몇 건 직접 눈으로 대조 권장
+      -> 그래서 오라클이 직접 계산한 컬럼별 해시/합계와 비교하는 채점기를 따로 둠
+         (test/oracle/06_bench_fingerprint.sql + bench/fingerprint_pg.sql, FP_OWNERS 만 바꾸면 실제 스키마에도 사용 가능)
+         19c(AL32UTF8) 테스트 데이터에서는 한글/이모지/LOB/숫자 경계값 모두 일치. 다른 문자셋의 소스는 꼭 채점해 볼 것
     - PK 없는 테이블은 diff 불가. 청크 분할은 SPLIT_COLS 로 컬럼을 지정했을 때만 (아니면 통째로 이관·검증·재이관)
     - 문자 PK(VARCHAR2 등) 테이블도 1청크. 오라클 정렬(NLS)과 PG collation 이 달라
       청크 경계가 양쪽에서 다르게 잘릴 수 있어 아직 분할하지 않음 (대형이면 WARN -> SPLIT_COLS 로 날짜/숫자 컬럼 지정)
@@ -232,7 +235,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   FLOAT                        numeric
   BINARY_FLOAT / BINARY_DOUBLE real / double precision
   DATE                         timestamp(0)
-  TIMESTAMP(n)                 timestamp(min(n,6))
+  TIMESTAMP(n)                 timestamp(min(n,6))   7자리부터 반올림. 23:59:59.9999995 이상은 다음 날이 됨
+                               (9999-12-31 23:59:59.999999999 -> 10000-01-01)
   TIMESTAMP WITH [LOCAL] TZ    timestamptz
   INTERVAL ...                 interval
   XMLTYPE                      xml
@@ -244,7 +248,23 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 6. 다른 도구와 비교
 ---------------------------------------------------------------------
-[실측] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
+[실측 1] ora2pg 25.0 과 Oracle 19.3 -> PostgreSQL 18.7 (서로 다른 서버, 14테이블 3,167만 행, 병렬 4, 각 1회)
+  상세/조건/안 재본 것: bench/RESULT_oracle19c.txt   재현: bench/ORACLE_BENCH_GUIDE.txt
+
+                         pgmig                      ora2pg (기본 방식)
+  데이터 적재            53초                       약 447초 (테이블별 시간 합)
+  제약 + 인덱스          19초                       21초
+  전 행 값 검증          51초                       안 재봄
+  NUMBER(12,2)           numeric(12,2)              double precision (PG_NUMERIC_TYPE 기본값)
+  NUMBER(19) 최대값      그대로                     bigint 범위 초과로 중단 (MODIFY_TYPE 필요)
+  기원전 날짜            그대로                     서기로 바뀜
+  빈 LOB (길이 0)        그대로                     NULL
+  뷰 7개 / 인덱스 6개    1 / 5                      4 / 6     <- ora2pg 가 나음
+  PL/SQL, 트리거         변환 안 함                 변환해 줌 <- ora2pg 가 나음
+  * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
+  * 뷰는 "만들어졌는지" 만 셈. 결과가 오라클과 같은지는 두 도구 모두 아직 비교 안 함
+
+[실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
   데이터: orders 100만 / skew 30만(PK 치우침) / events 25만(복합 PK) / textpk 25만(문자 PK)
   재현: bash bench/compare_pgloader.sh   (결과: bench/result.txt)
 
@@ -257,11 +277,10 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
                          repair 3.36초로 그 청크만 복구 -> 원본과 일치
                                                      복구하려면 전체 재적재
   기타                   -                           1회 COPY 도중 멈춤 관찰 (재시도 시 정상)
-  * 같은 서버 안의 FDW 라 pgmig 에 유리한 조건. 실제 Oracle -> PG 는 네트워크/oracle_fdw 속도가 좌우
+  * 같은 서버 안의 FDW 라 pgmig 에 유리한 조건. 실제 Oracle -> PG 는 실측 1 참고
 
-[기능 비교 - 실측 못 한 것: 이 환경에 Oracle 없음]
-  ora2pg              사실상 표준. PL/SQL 변환 시도, 이관 비용 산정 리포트, 병렬, 데이터 비교 테스트.
-                      pgmig 는 PL/SQL 을 목록/가이드로만 넘김 -> 코드 변환은 ora2pg 쪽이 강함
+[기능 비교 - 문서 기준, 직접 돌려보지 않음]
+  ora2pg              사실상 표준. PL/SQL 변환, 이관 비용 산정 리포트, 데이터 비교 테스트 (속도/정확도는 위 실측 1)
   ora_migrator        (CYBERTEC) pgmig 와 같은 구조 (oracle_fdw + PG 안의 staging). 증분(incremental) 이관 지원
                       -> pgmig 는 CDC 없음. 대신 매일 시간 나눠 이관 + sync(범위 밖 신규 행 추가, verify+청크 재이관)로
                          컷오버 다운타임을 "마지막 sync 시간" 으로 줄임 (행 단위 증분은 아님)
@@ -272,7 +291,20 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 7. 테스트 상태 (솔직하게)
 ---------------------------------------------------------------------
-검증된 것
+실제 Oracle 19c 로 검증한 것 (2026-12-31, Oracle 19.3 EE AL32UTF8 -> PG 18.7, oracle_fdw 2.9.0)
+  상세: bench/RESULT_oracle19c.txt   재현: test/oracle/ROUNDS.txt
+  - 딕셔너리 조회     파티션/FK/identity/시퀀스/뷰 등 전체 쿼리 (ORA_DICT=dba)
+  - 값 변환           오라클이 직접 계산한 값과 컬럼별 비교. TIMESTAMP(9) 반올림과 0x00 제거 외 차이 없음
+                      (한글/이모지/조합 문자, NUMBER(38)/1E-130, NaN/Inf, 기원전 날짜, 시간대, 5MB BLOB, 150만 자 CLOB, LONG, XMLTYPE)
+  - 객체 변환         check_result.sql 108개 항목 PASS (파티션 9종, 제약, identity, 뷰, 의도한 실패 포함)
+  - 대용량            3,167만 행 적재 53초 + 인덱스 19초 + 전 행 검증 51초 (JOBS=4)
+  - 분할 push down    숫자 PK 범위는 INDEX RANGE SCAN. DATE 분할은 TO_DATE 조건으로 인덱스 사용 가능
+  - SCN 고정 읽기     계좌 이체가 도는 중 이관: ORA_USE_SCN=on 합계 일치 / off 는 8,059.17 어긋남
+  - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
+  - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
+  - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
+
+오라클 없이 돌리는 자동 테스트
   - test/selftest.sh (PG16 + postgres_fdw) 68개 항목 통과
       install ~ cleanup 전체 흐름, 병렬 청크 이관, count/full 검증, 누락·변조·초과 탐지,
       diff, repair, 중단된 청크 재시도, cleanup 게이트,
@@ -287,10 +319,12 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       실패 DDL 가이드, 수동 작업 폴더, resolved / 수동 생성 뷰 감지,
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
-아직 실제 Oracle 에 붙여보지 못한 것 (개발 환경에서 Oracle 이미지를 받을 수 없었음)
-  - 오라클 딕셔너리 조회 쿼리, oracle_fdw 데이터 변환, SCN 고정 읽기,
-    날짜 분할 컬럼 조건의 oracle_fdw push down (README_TEST 시나리오 D)
-  -> test/oracle/README_TEST.txt 순서대로 한 번 돌려보고, 기대와 다른 출력이 있으면 그대로 공유
+아직 확인 못 한 것
+  - 뷰의 결과가 오라클과 같은지 (지금은 생성 여부만 확인)
+  - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
+  - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
+  - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인
+    (그때는 ORA 번호가 저장되지 않았음. 지금은 청크 에러에 같이 남음)
 
 
 8. 소스 DB 추가하는 법 (DB2, MSSQL, MySQL ...)

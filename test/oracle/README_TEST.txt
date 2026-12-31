@@ -180,13 +180,10 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
       DROP USER PGMIG_EXT CASCADE; DROP USER PGMIG_READER CASCADE;
 
 
-7. 기대와 다르게 나올 수 있는 곳 (실제 오라클로 처음 돌리는 부분)
+7. 실제 19c 에서 확인된 것 (2026-12-31, Oracle 19.3 EE -> PG 18.7)
 ---------------------------------------------------------------------
-이 툴의 오라클 쪽 코드는 개발 환경에 오라클이 없어서 가짜 딕셔너리(test/mock_oracle)로만 검증됨.
-아래가 다르게 나오면 그 출력 그대로 알려주면 고칠 수 있음.
-  - analyze 에서 ORA-xxxxx : 딕셔너리 조회 쿼리 문제 (어느 ora_* 테이블에서 났는지 같이)
-  - 뷰 원문(TEXT) 저장 형태 : 오라클 버전에 따라 SELECT * 를 펼쳐 저장하거나 그대로 둠 (결과는 같아야 함)
-  - default 값 저장 형태   : ORDERS_SEQ.NEXTVAL 이 "PGMIG_SRC"."ORDERS_SEQ"."NEXTVAL" 형태로 바뀌어 있을 수 있음 (둘 다 처리)
-  - BINARY_FLOAT NaN/Inf, 기원전 날짜, TIMESTAMP WITH LOCAL TIME ZONE 의 oracle_fdw 변환
-  - EMPTY_BLOB 이 0바이트로 오는지 NULL 로 오는지
-  - check_result.sql 의 identity 시작값 (오라클 캐시 크기에 따라 다름, 100 보다 크기만 하면 됨)
+위 3장의 기대 결과 그대로 나옴: 대상 37 / 제외 6, index 실패 6, fk 실패 1, view 11 / 9, check_result.sql 108개 전부 PASS
+시나리오 A, B 도 기대한 5개 청크씩만 불일치 -> repair 후 전부 OK
+  - A 의 repair 뒤 "fk_noval_dept 고아 1행" 은 정상 (오라클에서도 NOVALIDATE 로 들어 있던 행)
+  - NaN/Inf, 기원전 날짜, LOCAL TIME ZONE, EMPTY_BLOB(0바이트), XMLTYPE 모두 기대대로 변환됨
+다른 버전/에디션/문자셋에서 다르게 나오면 그 출력 그대로 알려줄 것
