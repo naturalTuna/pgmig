@@ -56,7 +56,7 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
                      LIST_MULTI(다중컬럼 LIST), SALES_INTERVAL(INTERVAL), CUSTOMER->PGMIG_EXT FK
           WARN     : TIMESTAMP(9), PK 없음 3개, 63byte 초과 이름, SALES_INTERVAL PK 실패 예정,
                      V_CONCAT 의 || , NOVALIDATE 제약 2개
-    리포트 8번(이슈) 섹션을 먼저 읽어볼 것
+    리포트 9번(이슈) 섹션을 먼저 읽어볼 것
 
 (3) ./pgmig.sh schema
     기대: 스키마 app, ref 생성 / 파티션 테이블은 PARTITION BY 로 생성 / ORDERS 는 6개 청크
@@ -144,7 +144,7 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
       SPLIT_COLS='PGMIG_SRC.NO_PK_LOG:LOG_TIME'         # PK 없는 로그 테이블을 TIMESTAMP 컬럼으로 분할
       ORA_STRIP_ZEROS=on
     (1) ./pgmig.sh install ; ./pgmig.sh analyze ; ./pgmig.sh schema
-        기대: NO_PK_LOG 3청크 (리포트 8번 INFO "분할 컬럼 log_time (time) 로 3청크"), "1청크" WARN 없음
+        기대: NO_PK_LOG 3청크 (리포트 9번 INFO "분할 컬럼 log_time (time) 로 3청크"), "1청크" WARN 없음
     (2) ./pgmig.sh data --max-minutes 1 --stop-before 0 ; echo $?
         기대: 1분 안에 멈춤, "마감으로 멈춤: 남은 청크 N개", 종료코드 3
               ./pgmig.sh status -> 남은 청크 / 청크 평균(초) / 남은 적재 예상(분)

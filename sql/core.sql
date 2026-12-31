@@ -155,6 +155,20 @@ CREATE TABLE pgmig.views (
   v_note      text
 );
 -- 플러그인이 target 스키마에 만들어야 하는 보조 함수 (이관 후에도 남음)
+-- 변환하지 않는 프로그램 객체의 원본 (소스 플러그인이 채움). report 가 파일로 뽑음
+CREATE TABLE pgmig.plsql (
+  id         serial PRIMARY KEY,
+  src_schema text NOT NULL,
+  obj_type   text NOT NULL,
+  name       text NOT NULL,
+  lines      int,
+  src        text,                 -- NULL = 원본을 못 읽음 (권한)
+  level      text,                 -- 쉬움 / 보통 / 어려움 / 원본없음
+  score      int,
+  features   text[],               -- 손봐야 하는 기능
+  guides     text[]                -- features 와 같은 순서의 대체 방법
+);
+
 CREATE TABLE pgmig.helpers (tgt_schema text NOT NULL, name text NOT NULL, sql text NOT NULL);
 
 -- level: ERROR(이관 제외됨) / WARN(확인 필요) / MANUAL(수동 작업 대상) / INFO
@@ -290,7 +304,7 @@ BEGIN
     RAISE EXCEPTION '이미 schema/data 단계가 진행됨. analyze 를 다시 하려면 cleanup --force 후 재설치';
   END IF;
   TRUNCATE pgmig.tables, pgmig.partitions, pgmig.columns, pgmig.constraints, pgmig.indexes,
-           pgmig.sequences, pgmig.comments, pgmig.views, pgmig.helpers, pgmig.issues, pgmig.ddl, pgmig.tasks, pgmig.tbounds RESTART IDENTITY;
+           pgmig.sequences, pgmig.comments, pgmig.views, pgmig.helpers, pgmig.issues, pgmig.ddl, pgmig.tasks, pgmig.plsql, pgmig.tbounds RESTART IDENTITY;
 
   EXECUTE format('CALL pgmig.%I()', 'src_' || v_type || '_catalog');
 
@@ -670,7 +684,7 @@ SELECT CASE
     || '(2) SRC_SCHEMAS 에 없는 스키마의 객체면 그 스키마도 이관하거나 참조를 바꿈 '
     || '(3) 다른 실패한 뷰를 참조하는 경우 그 뷰를 먼저 해결. 객체를 만든 뒤 ./pgmig.sh view 재실행'
   WHEN p_sqlstate = '42883' THEN
-    '함수가 없음. 사용자 PL/SQL 함수(패키지 함수 포함)면 PostgreSQL 함수로 먼저 작성한 뒤 재실행. '
+    '함수가 없음. 사용자 PL/SQL 함수(패키지 함수 포함)면 PostgreSQL 함수로 먼저 작성한 뒤 재실행 (원본: 수동 작업 폴더의 plsql/). '
     || '오라클 내장 함수면 대표 치환: NVL->coalesce, NVL2(a,b,c)->CASE WHEN a IS NOT NULL THEN b ELSE c END, '
     || 'LENGTHB->octet_length, INSTR->strpos, DECODE->CASE, TO_NUMBER(x)->x::numeric, SYS_GUID()->gen_random_uuid(), '
     || 'TRUNC(날짜)->date_trunc(''day'', x), ADD_MONTHS(d,n)->d + n * interval ''1 month''. '
@@ -1270,6 +1284,32 @@ LANGUAGE sql STABLE AS $$
            '-- 처리 후: ./pgmig.sh resolved ' || d.id,
            d.sql || ';', ''), E'\n' ORDER BY d.id)
     FROM pgmig.ddl d WHERE d.status = 'failed' HAVING count(*) > 0
+  UNION ALL
+  -- 프로그램 객체(PL/SQL 등) 원본: 객체 하나당 파일 하나
+  SELECT format('plsql/%s/%s/%s.sql', p.src_schema, replace(lower(p.obj_type), ' ', '_'), p.name),
+         concat_ws(E'\n',
+           '-- ' || p.src_schema || '.' || p.name || ' (' || p.obj_type || ', ' || p.lines || '줄)',
+           '-- 난이도: ' || p.level || ' (점수 ' || p.score || ')',
+           (SELECT '-- 손볼 곳:' || E'\n' || string_agg('--   ' || f || ' -> ' || g, E'\n' ORDER BY n)
+              FROM unnest(p.features, p.guides) WITH ORDINALITY u(f, g, n)),
+           '-- 아래는 오라클 원본 그대로 (PostgreSQL 에서 바로 실행되지 않음)',
+           '', p.src, '/')
+    FROM pgmig.plsql p WHERE p.src IS NOT NULL
+  UNION ALL
+  SELECT 'plsql_summary.txt',
+         concat_ws(E'\n',
+           '프로그램 객체 수동 변환 목록 (자동 변환 안 함. 원본은 plsql/ 폴더)',
+           '난이도는 원본에서 찾은 기능과 줄 수로 매긴 대략값. 실제 작업량은 로직을 봐야 앎', '',
+           (SELECT string_agg(format('%s: %s개 / %s줄', level, n, l), E'\n' ORDER BY o)
+              FROM (SELECT level, count(*) n, coalesce(sum(lines), 0) l, min(CASE level WHEN '쉬움' THEN 1 WHEN '보통' THEN 2 WHEN '어려움' THEN 3 ELSE 4 END) o
+                      FROM pgmig.plsql GROUP BY level) x), '',
+           '[많이 나온 기능]',
+           (SELECT string_agg(format('%s개  %s', n, f), E'\n' ORDER BY n DESC, f)
+              FROM (SELECT f, count(*) n FROM pgmig.plsql, unnest(features) f GROUP BY f) x), '',
+           '[객체별] 난이도 / 점수 / 줄 수 / 객체 / 손볼 곳',
+           (SELECT string_agg(concat_ws(E'\t', level, score, lines, src_schema || '.' || name || ' (' || obj_type || ')', array_to_string(features, ', ')),
+                              E'\n' ORDER BY score DESC NULLS FIRST, src_schema, name, obj_type) FROM pgmig.plsql))
+   WHERE EXISTS (SELECT FROM pgmig.plsql)
   UNION ALL
   -- 이관하지 않는 객체 / 수동 작업 목록
   SELECT 'manual_items.txt',

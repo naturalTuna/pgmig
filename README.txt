@@ -229,8 +229,14 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   제약 이름이 다른 테이블 이름과 같은 경우
   NOVALIDATE 였던 UNIQUE 에 중복 데이터
 
+[PL/SQL: 변환은 안 하고 원본만 뽑음 (리포트 8번, r_manual/plsql/, r_manual/plsql_summary.txt)]
+  프로시저/함수/패키지/트리거/타입의 원본을 객체당 파일 하나로 저장
+  파일 머리에 난이도(쉬움/보통/어려움)와 손볼 기능별 대체 방법을 적음. 난이도는 기능과 줄 수로 매긴 대략값
+  암호화(WRAPPED)된 객체와 권한이 없어 안 보이는 객체는 따로 표시. 문자열로 만든 동적 SQL 안은 못 봄
+  PL/SQL 이 많으면 ora2pg 를 같이 쓰는 게 나음
+
 [이관 안 함 -> 목록만 (리포트 MANUAL, r_manual/plsql_objects.txt)]
-  프로시저/함수/패키지/트리거/시노님/타입/MVIEW/DB Link/Job, GTT, 비활성(DISABLED) 제약,
+  시노님/MVIEW/DB Link/Job, GTT, 비활성(DISABLED) 제약,
   가상 컬럼의 식(값은 이관), REFERENCE/SYSTEM 파티션과 다중 컬럼 LIST 파티션(일반 테이블로),
   INTERVAL 파티션의 앞으로 생길 파티션, 유저/롤/권한
 
@@ -275,7 +281,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   기원전 날짜            그대로                     서기로 바뀜
   빈 LOB (길이 0)        그대로                     NULL
   뷰 7개 / 인덱스 6개    1 / 5 (측정 당시)          4 / 6
-  PL/SQL, 트리거         변환 안 함                 변환해 줌 <- ora2pg 가 나음
+  PL/SQL, 트리거         원본만 추출                변환해 줌 <- ora2pg 가 나음
   * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
   * 뷰는 "만들어졌는지" 만 셈. 이후 pgmig 에 SQL 변환과 viewcheck(결과 비교)를 추가함. 이 표의 데이터로는 재측정 전
   * 변환만 따로 비교 (오라클 없이, 테스트 뷰 39개를 PG16 에 생성): pgmig 35 / ora2pg 32. 상세 bench/RESULT_oracle19c.txt
@@ -319,7 +325,9 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
   - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
   - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
-  - 뷰 변환 + 비교    3회차 데이터: 뷰 12개 모두 생성, viewcheck 로 12개 모두 오라클 뷰와 전 행 일치
+  - 문자 PK 분할      대소문자/기호/한글/앞 공백이 섞인 10만 행 -> 2만 행씩 5청크, 전 행 일치, 빠지거나 겹친 행 없음
+  - 뷰 변환 + 비교    2회차 데이터: 7개 중 6개 생성(PL/SQL 함수 1개 제외), 6개 모두 일치 (가장 큰 뷰 100만 행)
+                      3회차 데이터: 뷰 12개 모두 생성, viewcheck 로 12개 모두 오라클 뷰와 전 행 일치
                       1회차 데이터: 20개 중 17개 생성, 16개 일치 (v_dual 은 SYSDATE 라 1초 차이)
                       (확인된 변환: (+) 조인, CONNECT BY PRIOR + LEVEL, PIVOT, DECODE, ROWNUM, LISTAGG, NVL, NVL2, ADD_MONTHS,
                        TRUNC(날짜), MINUS, ||, 스키마/한글 이름)
@@ -342,7 +350,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 아직 확인 못 한 것
   - NOCYCLE, SYS_CONNECT_BY_PATH, CONNECT_BY_ROOT/ISLEAF, UNPIVOT, MONTHS_BETWEEN 의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
-  - 문자 PK 분할의 실제 오라클 실행 (지금은 PostgreSQL 끼리만 확인: 기본 / ICU ko / C 정렬)
+  - PL/SQL 원본 추출의 실제 오라클 실행
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인

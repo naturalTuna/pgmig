@@ -1642,7 +1642,94 @@ BEGIN
     CREATE TABLE pgmig.oc_identity (owner text, table_name text, column_name text, generation_type text, sequence_name text);
     INSERT INTO pgmig.issues (level, object, msg) VALUES ('INFO', NULL, 'identity 컬럼 정보 조회 불가 (11g 이하?): ' || SQLERRM);
   END;
+
+  -- PL/SQL 원본 (참고용이라 실패해도 계속)
+  DROP TABLE IF EXISTS pgmig.oc_source;
+  BEGIN
+    CALL pgmig.ora_ft('ora_source',
+      'owner text, obj_type text, obj_name text, line_no numeric, line_text text',
+      $o$SELECT owner, type AS obj_type, name AS obj_name, line AS line_no, text AS line_text
+           FROM @D@_source
+          WHERE owner IN (@S@)
+            AND type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY', 'TRIGGER', 'TYPE', 'TYPE BODY')
+            AND name NOT LIKE 'SYS$_PLSQL$_%' ESCAPE '$' AND name NOT LIKE 'SYSTP%' AND name NOT LIKE 'BIN$%'$o$);
+    CREATE TABLE pgmig.oc_source AS SELECT * FROM pgmig.ora_source;
+  EXCEPTION WHEN OTHERS THEN
+    CREATE TABLE pgmig.oc_source (owner text, obj_type text, obj_name text, line_no numeric, line_text text);
+    INSERT INTO pgmig.issues (level, object, msg) VALUES ('INFO', NULL, 'PL/SQL 원본 조회 불가: ' || SQLERRM);
+  END;
 END $body$;
+
+-- PL/SQL 원본에서 손봐야 하는 기능 찾기. 주석과 문자열은 빼고 봄 (문자열로 만든 동적 SQL 안은 못 봄)
+--   점수: 1 단순 치환 / 2~3 구조를 바꿔야 함 / 5 PostgreSQL 에 바로 대응되는 게 없음
+CREATE FUNCTION pgmig.ora_plsql_scan(p_type text, p_src text, OUT level text, OUT score int, OUT features text[], OUT guides text[])
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  s     text;
+  n     int := cardinality(string_to_array(rtrim(p_src, E'\n'), E'\n'));
+  hard  boolean;
+BEGIN
+  IF p_src ~* '^\s*\S+(\s+body)?\s+\S+\s+wrapped\M' THEN
+    level := '어려움'; score := 99; features := '{암호화(WRAPPED)}'; guides := '{원본을 볼 수 없음. 개발사나 형상관리에서 소스를 받아야 함}';
+    RETURN;
+  END IF;
+  s := regexp_replace(p_src, 'q''\[[^]]*\]''|q''\{[^}]*\}''|q''\([^)]*\)''|--[^\n]*|/\*([^*]|\*+[^*/])*\*+/|''([^'']|'''')*''', ' ', 'gi');
+  SELECT coalesce(sum(p), 0), coalesce(array_agg(f ORDER BY o), '{}'), coalesce(array_agg(g ORDER BY o), '{}'), coalesce(bool_or(p >= 5), false)
+    INTO score, features, guides, hard
+    FROM (VALUES
+      (1, 5, '자율 트랜잭션', '\mAUTONOMOUS_TRANSACTION\M', 'dblink 로 별도 세션에서 실행하거나 설계 변경'),
+      (2, 5, 'DB 링크', '[\w$#"]@[\w$#"]', 'postgres_fdw / oracle_fdw foreign table'),
+      (3, 5, '파일/네트워크 패키지', '\mUTL_(FILE|HTTP|SMTP|TCP|MAIL)\M', 'DB 밖(배치, 애플리케이션)으로 빼거나 확장 사용'),
+      (4, 5, '작업 예약', '\mDBMS_(JOB|SCHEDULER)\M', 'pg_cron 또는 OS cron'),
+      (5, 5, 'DBMS_SQL', '\mDBMS_SQL\M', 'EXECUTE ... USING 으로 다시 작성'),
+      (6, 3, '기타 내장 패키지', '\mDBMS_(?!OUTPUT\M|SQL\M|JOB\M|SCHEDULER\M|RANDOM\M|LOB\M|LOCK\M)\w+', '대응 기능을 하나씩 확인 (orafce 에 일부 있음)'),
+      (7, 2, 'DBMS_LOB', '\mDBMS_LOB\M', 'text/bytea 함수 (length, substr, ||)'),
+      (8, 2, 'DBMS_LOCK', '\mDBMS_LOCK\M', 'pg_advisory_lock / pg_sleep'),
+      (9, 1, 'DBMS_RANDOM', '\mDBMS_RANDOM\M', 'random()'),
+      (10, 1, 'DBMS_OUTPUT', '\mDBMS_OUTPUT\M', 'RAISE NOTICE'),
+      (11, 3, '트랜잭션 제어(COMMIT/ROLLBACK)', '\m(COMMIT|ROLLBACK|SAVEPOINT)\M', 'PROCEDURE 에서만 가능. 함수나 EXCEPTION 이 있는 블록 안에서는 불가'),
+      (12, 3, 'BULK COLLECT / FORALL', '\m(BULK\s+COLLECT|FORALL)\M', '한 문장 SQL 로 합치거나 array_agg + unnest'),
+      (13, 3, '컬렉션 타입', '\m(INDEX\s+BY|TABLE\s+OF|VARRAY)\M', '배열, 복합 타입, 임시 테이블'),
+      (14, 2, '동적 SQL', '\mEXECUTE\s+IMMEDIATE\M', 'EXECUTE ... INTO ... USING (바인드 :1 -> $1)'),
+      (15, 2, 'REF CURSOR', '\m(SYS_REFCURSOR|REF\s+CURSOR)\M', 'refcursor 또는 RETURNS TABLE'),
+      (16, 2, '커서 속성', '%\s*(FOUND|NOTFOUND|ROWCOUNT|ISOPEN)\M', 'FOUND / GET DIAGNOSTICS ... ROW_COUNT'),
+      (17, 2, 'PIPELINED 함수', '\m(PIPELINED|PIPE\s+ROW)\M', 'RETURNS SETOF + RETURN NEXT'),
+      (18, 3, 'CONNECT BY', '\mCONNECT\s+BY\M', 'WITH RECURSIVE (뷰로 만들어 돌리면 pgmig 변환문을 참고할 수 있음)'),
+      (19, 2, '(+) 조인', '\(\s*\+\s*\)', 'LEFT JOIN'),
+      (20, 1, 'ROWNUM', '\mROWNUM\M', 'LIMIT 또는 row_number()'),
+      (21, 2, 'MERGE', '\mMERGE\s+INTO\M', 'PG15+ MERGE 또는 INSERT ... ON CONFLICT'),
+      (22, 1, '시퀀스', '\.\s*(NEXTVAL|CURRVAL)\M', 'nextval(''시퀀스'')'),
+      (23, 1, '오라클 내장 함수', '\m(NVL|NVL2|DECODE|SYSDATE|SYSTIMESTAMP|ADD_MONTHS|MONTHS_BETWEEN|LAST_DAY|INSTR|TO_DATE|SYS_GUID)\M', 'coalesce, CASE, localtimestamp 등'),
+      (24, 1, 'RAISE_APPLICATION_ERROR', '\mRAISE_APPLICATION_ERROR\M', 'RAISE EXCEPTION ... USING ERRCODE'),
+      (25, 1, 'SQLCODE', '\mSQLCODE\M', 'SQLSTATE (번호 체계가 다름)'),
+      (26, 1, 'OUT 파라미터', '\m(IN\s+)?OUT\s+(NOCOPY\s+)?\w', '문법은 있으나 호출하는 쪽 확인'),
+      (27, 5, 'GOTO', '\mGOTO\M', 'LOOP / EXIT / CONTINUE 로 다시 작성'),
+      (28, 2, '중첩 프로시저/함수', '^\s*(PROCEDURE|FUNCTION)\M.*\m(IS|AS)\M.*\m(PROCEDURE|FUNCTION)\M\s+\w+', '바깥으로 꺼내 별도 함수로')
+      ) v(o, p, f, re, g)
+   WHERE s ~* v.re AND NOT (v.o = 28 AND p_type NOT IN ('PROCEDURE', 'FUNCTION'));
+
+  IF p_type LIKE 'PACKAGE%' THEN
+    score := score + 2; features := features || '패키지'::text; guides := guides || '스키마 + 개별 함수 (패키지명.함수명 -> 스키마.함수명)'::text;
+    -- 첫 함수/프로시저 앞의 변수 선언 = 세션 동안 유지되는 전역 변수
+    IF regexp_replace(s, '\m(FUNCTION|PROCEDURE)\M.*$', '', 'i') ~*
+         '[;\s]\w+\s+(NUMBER|VARCHAR2|DATE|TIMESTAMP|PLS_INTEGER|BINARY_INTEGER|INTEGER|BOOLEAN|CLOB|[\w.]+%(ROW)?TYPE)\M[^;]*;' THEN
+      score := score + 3; features := features || '패키지 전역 변수'::text; guides := guides || 'set_config/current_setting 또는 임시 테이블'::text;
+    END IF;
+  ELSIF p_type = 'TRIGGER' THEN
+    score := score + 1; features := features || '트리거'::text; guides := guides || '트리거 함수 + CREATE TRIGGER 로 분리, :NEW/:OLD -> NEW/OLD, 끝에 RETURN NEW'::text;
+    IF s ~* '\mCOMPOUND\s+TRIGGER\M' THEN
+      score := score + 4; features := features || 'COMPOUND TRIGGER'::text; guides := guides || '시점별 트리거로 나누고 상태는 전이 테이블(REFERENCING)로'::text;
+    END IF;
+    IF s ~* '\mON\s+(DATABASE|\w*\.?SCHEMA)\M' THEN
+      score := score + 5; hard := true; features := features || 'DDL/시스템 트리거'::text; guides := guides || 'EVENT TRIGGER (LOGON 은 PG17+)'::text;
+    END IF;
+  ELSIF p_type LIKE 'TYPE%' THEN
+    score := score + 1; features := features || '사용자 정의 타입'::text; guides := guides || 'CREATE TYPE (메서드는 별도 함수로)'::text;
+    IF p_type = 'TYPE BODY' THEN score := score + 4; END IF;
+  END IF;
+  score := score + n / 100;
+  level := CASE WHEN hard OR score >= 10 THEN '어려움' WHEN score >= 4 THEN '보통' ELSE '쉬움' END;
+END $$;
 
 -- 정규화: oc_* -> pgmig.tables/columns/...
 CREATE PROCEDURE pgmig.ora_normalize() LANGUAGE plpgsql AS $body$
@@ -1854,6 +1941,29 @@ BEGIN
          || array_to_string((array_agg(object_name ORDER BY object_name))[1:30], ', ')
          || CASE WHEN count(*) > 30 THEN ' ... (전체 목록은 manual/plsql_objects.txt)' ELSE '' END
     FROM pgmig.oc_objects GROUP BY owner, object_type ORDER BY owner, object_type;
+
+  -- PL/SQL 원본 + 난이도
+  IF to_regclass('pgmig.oc_source') IS NOT NULL THEN
+    INSERT INTO pgmig.plsql (src_schema, obj_type, name, lines, src, level, score, features, guides)
+    SELECT o.owner, o.obj_type, o.obj_name, o.n, 'CREATE OR REPLACE ' || o.src, x.level, x.score, x.features, x.guides
+      FROM (SELECT owner, obj_type, obj_name, count(*) AS n,
+                   rtrim(string_agg(CASE WHEN line_text LIKE E'%\n' THEN line_text ELSE line_text || E'\n' END, '' ORDER BY line_no), E'\n ') AS src
+              FROM pgmig.oc_source GROUP BY owner, obj_type, obj_name) o,
+           LATERAL pgmig.ora_plsql_scan(o.obj_type, o.src) x
+     ORDER BY 1, 2, 3;
+    -- 목록에는 있는데 원본이 안 보이는 것 (ORA_DICT=all 이면 권한 있는 것만 보임)
+    INSERT INTO pgmig.plsql (src_schema, obj_type, name, level)
+    SELECT o.owner, o.object_type, o.object_name, '원본없음'
+      FROM pgmig.oc_objects o
+     WHERE o.object_type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'TYPE')
+       AND NOT EXISTS (SELECT FROM pgmig.plsql q WHERE (q.src_schema, q.obj_type, q.name) = (o.owner, o.object_type, o.object_name));
+    INSERT INTO pgmig.issues (level, object, msg)
+    SELECT 'MANUAL', src_schema || ' PL/SQL',
+           format('원본 %s개 추출 (쉬움 %s / 보통 %s / 어려움 %s / 원본 못 읽음 %s). report 의 수동 작업 폴더 plsql/ 와 plsql_summary.txt',
+                  count(src), count(*) FILTER (WHERE level = '쉬움'), count(*) FILTER (WHERE level = '보통'),
+                  count(*) FILTER (WHERE level = '어려움'), count(*) FILTER (WHERE level = '원본없음'))
+      FROM pgmig.plsql GROUP BY src_schema;
+  END IF;
 
   -- 파티션
   FOR pt IN

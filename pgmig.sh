@@ -531,7 +531,12 @@ cmd_report() {
                                                         pgmig.ddl_guide(NULL, v.sqlstate, v.error, NULL)),
                                               '^', '    - ', 'gn')), E'\\n' ORDER BY v.id)
          FROM pgmig.views v WHERE v.status = 'failed'"
-    echo "== 8. 이슈 (ERROR=이관 제외, WARN=확인, MANUAL=수동 작업, INFO=참고) =="
+    echo "== 8. PL/SQL (자동 변환 안 함. 원본: ${f%.txt}_manual/plsql/, 목록: plsql_summary.txt) =="
+    qt "SELECT src_schema AS schema, obj_type AS type, count(*) AS cnt, sum(lines) AS lines,
+               count(*) FILTER (WHERE level = '쉬움') AS \"쉬움\", count(*) FILTER (WHERE level = '보통') AS \"보통\",
+               count(*) FILTER (WHERE level = '어려움') AS \"어려움\", count(*) FILTER (WHERE level = '원본없음') AS \"원본없음\"
+          FROM pgmig.plsql GROUP BY 1, 2 ORDER BY 1, 2"
+    echo "== 9. 이슈 (ERROR=이관 제외, WARN=확인, MANUAL=수동 작업, INFO=참고) =="
     qt "SELECT level, object, msg FROM pgmig.issues ORDER BY CASE level WHEN 'ERROR' THEN 1 WHEN 'WARN' THEN 2 WHEN 'MANUAL' THEN 3 ELSE 4 END, object"
   } >"$f"
   log "리포트 저장: $f"
@@ -544,7 +549,9 @@ write_manual() {
   rm -rf "$dir"; mkdir -p "$dir/views"
   while IFS=$'\x1f' read -r -d $'\x1e' name body; do
     [ -n "$name" ] || continue
-    [[ "$name" =~ ^[A-Za-z0-9_./\$#-]+$ && "$name" != *..* ]] || name="views/view_$n.sql"
+    [[ "$name" =~ ^[A-Za-z0-9_./\$#-]+$ && "$name" != *..* ]] || { # 한글 등 파일 이름으로 못 쓰는 이름은 번호로 (원래 이름은 파일 첫 줄에 있음)
+      case "$name" in plsql/*) name="plsql/obj_$n.sql" ;; *) name="views/view_$n.sql" ;; esac; }
+    mkdir -p "$dir/$(dirname "$name")"
     printf '%s\n' "$body" >"$dir/$name"
     n=$((n + 1))
   done < <("${PSQL[@]}" -At -F $'\x1f' -R $'\x1e' -c "SELECT fname, body FROM pgmig.manual_files()"; printf '\x1e')

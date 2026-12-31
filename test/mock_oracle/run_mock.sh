@@ -104,5 +104,20 @@ chk "PG 쪽 조건 (stage foreign table 로 push down)" \
     "SELECT pgmig.cond('order_date', 1704067200.5, NULL, 'time')" "order_date >= '2024-01-01 00:00:00.500000+00'"
 chk "SPLIT_COLS 지정 테이블 (NO_PK_LOG:LOG_TIME, 소형 -> 1청크라 분할 안 함)" \
     "SELECT count(*) FROM pgmig.issues WHERE object = 'PGMIG_SRC.NO_PK_LOG' AND msg LIKE '분할 컬럼 log_time (time)%'" 1
+echo "== PL/SQL 원본 추출 점검 =="
+lv() { echo "SELECT level || '|' || array_to_string(features, ',') FROM pgmig.plsql WHERE name = '$1' AND obj_type = '$2'"; }
+chk "단순 함수" "$(lv F_GRADE FUNCTION)" "쉬움|"
+chk "패키지 본문 (전역 변수 선언은 spec 쪽)" "$(lv PKG_EMP 'PACKAGE BODY')" "쉬움|패키지"
+chk "패키지 전역 변수" "$(lv PKG_EMP PACKAGE)" "보통|패키지,패키지 전역 변수"
+chk "트리거" "$(lv TRG_EMP_BI TRIGGER)" "쉬움|오라클 내장 함수,트리거"
+chk "어려운 기능 (주석/문자열 안의 단어는 안 셈)" "$(lv P_HARD PROCEDURE)" \
+    "어려움|자율 트랜잭션,DB 링크,트랜잭션 제어(COMMIT/ROLLBACK),동적 SQL,시퀀스,OUT 파라미터"
+chk "암호화된 원본" "$(lv P_WRAP PROCEDURE)" "어려움|암호화(WRAPPED)"
+chk "원본을 못 읽은 객체" "SELECT string_agg(name, ',') FROM pgmig.plsql WHERE level = '원본없음'" "ADDR_T"
+D="$WORK/report_manual"
+got=$(cd "$D" && find plsql -type f | LC_ALL=C sort | grep -v obj_ | tr '\n' ' ')
+want="plsql/PGMIG_SRC/function/F_GRADE.sql plsql/PGMIG_SRC/package/PKG_EMP.sql plsql/PGMIG_SRC/package_body/PKG_EMP.sql plsql/PGMIG_SRC/procedure/P_HARD.sql plsql/PGMIG_SRC/procedure/P_RAISE.sql plsql/PGMIG_SRC/procedure/P_WRAP.sql plsql/PGMIG_SRC/trigger/TRG_EMP_BI.sql "
+[ "$got" = "$want" ] && [ "$(grep -l '한글함수' "$D"/plsql/obj_*.sql | wc -l)" = 1 ] && [ -s "$D/plsql_summary.txt" ] \
+  && echo "  [PASS] 객체별 파일" || { echo "  [FAIL] 객체별 파일: $got"; fail=1; }
 echo "WORK=$WORK"
 [ $fail -eq 0 ]
