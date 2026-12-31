@@ -194,7 +194,7 @@ CREATE TABLE pgmig.ddl (
 CREATE TABLE pgmig.tasks (
   id        serial PRIMARY KEY,
   table_id  int NOT NULL,
-  pk_col    text,              -- 분할 컬럼 (숫자 PK 또는 SPLIT_COLS 로 지정한 컬럼). NULL 이면 테이블 통째로 1청크
+  pk_col    text,              -- 분할 컬럼 (숫자/문자 PK 또는 SPLIT_COLS 로 지정한 컬럼). NULL 이면 테이블 통째로 1청크
   split_kind text,             -- NULL = 숫자 PK / num = 지정한 숫자 컬럼 / time = 지정한 날짜·시각 컬럼(lo/hi 는 epoch 초)
                                --   text = 문자 PK (lo/hi 는 pgmig.tbounds 의 id)
                                --   num/time 은 NOT NULL 보장이 없으므로 첫 청크(하한 없음)가 NULL 값 행도 가져감

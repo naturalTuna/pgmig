@@ -19,7 +19,7 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
 0. 준비
 ---------------------------------------------------------------------
 [오라클 서버]  19c 이상 (23ai Free 도 됨). DB 문자셋 AL32UTF8 권장 (한글/이모지 데이터 있음)
-[PG 서버]      PostgreSQL + Oracle Instant Client + oracle_fdw 설치
+[PG 서버]      PostgreSQL + oracle_fdw 설치 (README 2장의 fdw/ 스크립트)
                PG 서버에서 오라클 1521 포트 접속 가능해야 함
                확인: psql -c "SELECT * FROM pg_available_extensions WHERE name = 'oracle_fdw'"
 
@@ -46,7 +46,7 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
 ---------------------------------------------------------------------
 (1) ./pgmig.sh install
     기대: oracle_fdw 확장/서버 생성, 마지막에 oracle_diag 결과(오라클 버전 등) 출력
-    실패하면: 접속 문자열/방화벽/Instant Client(LD_LIBRARY_PATH) 확인 후 cleanup --force -> install
+    실패하면: 접속 문자열/방화벽/oracle_fdw 설치 확인 후 cleanup --force -> install
 
 (2) ./pgmig.sh analyze  그리고  ./pgmig.sh report
     기대: 이관 대상 37 / 제외 6 (에디션 따라 SKIP 된 테이블만큼 적을 수 있음)
