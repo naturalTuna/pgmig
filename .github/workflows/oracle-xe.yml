@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# 무료 Oracle XE 로 실제 이관 + 채점 (test/oracle/ci_run.sh). 수동 실행 전용 — PR / push 에서는 돌지 않음
+#   Actions 탭 -> oracle-xe -> Run workflow -> 라이선스 동의 체크 -> 실행
+#   Oracle 파일은 러너 안에서만 쓰고 결과물(artifact)에는 넣지 않음
+name: oracle-xe
+on:
+  workflow_dispatch:
+    inputs:
+      accept_oracle_license:
+        description: "Oracle Instant Client / Oracle XE 라이선스를 읽었고 동의함"
+        type: boolean
+        default: false
+        required: true
+      target:
+        description: "대상"
+        type: choice
+        options: ["11g + 11g-ko16", "11g", "11g-ko16", "21c-ko16", "전부"]
+        default: "11g + 11g-ko16"
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.t.outputs.targets }}
+    steps:
+      - id: t
+        env:
+          ACCEPT: ${{ inputs.accept_oracle_license }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          [[ "$ACCEPT" == true ]] || { echo "::error::Oracle 라이선스 동의에 체크해야 실행됩니다. https://www.oracle.com/downloads/licenses/instant-client-lic.html"; exit 1; }
+          case "$TARGET" in
+            "11g + 11g-ko16") t='["11g","11g-ko16"]' ;;
+            "전부")           t='["11g","11g-ko16","21c-ko16"]' ;;
+            *)                t="[\"$TARGET\"]" ;;
+          esac
+          echo "targets=$t" >> "$GITHUB_OUTPUT"
+  run:
+    needs: plan
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    env:
+      PGHOST: /var/run/postgresql
+      PGPORT: "5518"
+      PGUSER: postgres
+      LC_ALL: C.UTF-8
+      PG_CONFIG: /usr/lib/postgresql/18/bin/pg_config
+      OUT: /mnt/pgmig/out
+    steps:
+      - uses: actions/checkout@v6
+      - name: PostgreSQL 18 설치
+        run: |
+          sudo mkdir -p "$OUT" && sudo chown -R "$USER" /mnt/pgmig
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common libaio1t64
+          # Ubuntu 24.04 는 libaio 이름이 바뀜 (Instant Client 는 libaio.so.1 을 찾음)
+          sudo ln -sf libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1 && sudo ldconfig
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-18 postgresql-server-dev-18 gcc make unzip
+          sudo pg_createcluster 18 ci -p 5518 --locale C.UTF-8
+          echo "local all all trust" | sudo tee /etc/postgresql/18/ci/pg_hba.conf
+          sudo pg_ctlcluster 18 ci start
+          psql -XAtc "SELECT version()"; df -h / /mnt
+      - name: 이관 + 채점
+        env:
+          ACCEPT_ORACLE_LICENSE: ${{ inputs.accept_oracle_license && 'yes' || 'no' }}
+          TARGET: ${{ matrix.target }}
+        run: bash test/oracle/ci_run.sh "$TARGET" 1 2
+      - name: 실패하면 로그 보기
+        if: ${{ failure() }}
+        run: |
+          docker exec pgmig_ora sh -c 'tail -n 60 /tmp/pgmig_round/*.log' || true
+          sudo tail -n 80 /var/log/postgresql/postgresql-18-ci.log || true
+      - name: 결과 저장
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle-xe-${{ matrix.target }}
+          path: |
+            /mnt/pgmig/out/*.txt
+            /mnt/pgmig/out/*.csv
+          if-no-files-found: warn
+          retention-days: 30
