@@ -11,6 +11,7 @@
 --   FUNCTION  pgmig.src_<type>_stats(table_id, col, from, kind)   -> (lo, hi, cnt)   from: col >= from 만 (NULL=전체)
 --   FUNCTION  pgmig.src_<type>_count(table_id, col, lo, hi, kind) -> bigint
 --   (선택) FUNCTION pgmig.src_<type>_bounds(table_id, col, n, kind) -> numeric[]   분위수 경계
+--   (선택) FUNCTION pgmig.src_<type>_chunk_sql(pgmig.tasks) text -> 청크 전용 CREATE FOREIGN TABLE pgmig_stage.c<태스크id> 문, NULL 이면 안 씀
 --   kind: NULL(숫자 PK) / num / time(값은 epoch 초) -> pgmig.cond(col, lo, hi, kind) 와 같은 범위여야 함
 -- =====================================================================
 CREATE SCHEMA pgmig;
@@ -883,6 +884,34 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------
+-- 청크 하나를 읽을 FROM 절. 보통은 stage 테이블 + 청크 조건(FDW 가 push down)
+--   플러그인에 src_<type>_chunk_sql(tasks) 가 있고 NULL 이 아니면 그 청크 전용 foreign table(c<태스크id>)을 만들어 씀
+--   다 읽은 뒤 close_chunk 로 지움 (에러면 같은 서브트랜잭션이라 저절로 없어짐)
+-- ---------------------------------------------------------------------
+CREATE FUNCTION pgmig.open_chunk(t pgmig.tasks) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  f text := 'src_' || pgmig.cfg('src_type') || '_chunk_sql';
+  q text;
+BEGIN
+  IF to_regprocedure(format('pgmig.%I(pgmig.tasks)', f)) IS NOT NULL THEN
+    EXECUTE format('SELECT pgmig.%I($1)', f) USING t INTO q;
+  END IF;
+  IF q IS NULL THEN
+    RETURN format('pgmig_stage.%I WHERE %s', 't' || t.table_id, pgmig.cond(t.pk_col, t.lo, t.hi, t.split_kind));
+  END IF;
+  PERFORM pgmig.close_chunk(t);
+  EXECUTE q;
+  RETURN format('pgmig_stage.%I', 'c' || t.id);
+END $$;
+
+CREATE FUNCTION pgmig.close_chunk(t pgmig.tasks) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF to_regclass(format('pgmig_stage.%I', 'c' || t.id)) IS NOT NULL THEN
+    EXECUTE format('DROP FOREIGN TABLE pgmig_stage.%I', 'c' || t.id);
+  END IF;
+END $$;
+
+-- ---------------------------------------------------------------------
 -- 데이터 이관 워커
 --   청크 적재(INSERT)와 상태 갱신(done)이 같은 트랜잭션 -> 세션이 죽어도 반쪽 청크가 남지 않음
 --   마감(graceful stop): p_stop 이후엔 새 청크를 잡지 않음 (진행 중인 청크는 끝까지 -> 커밋)
@@ -927,9 +956,10 @@ BEGIN
         EXECUTE format('DELETE FROM %s WHERE %s', v_rel, v_cond);
       END IF;
       -- OVERRIDING SYSTEM VALUE: identity(ALWAYS) 가 이미 붙은 뒤의 재이관에도 원래 값 그대로
-      EXECUTE format('INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM pgmig_stage.%I WHERE %s',
-                     v_rel, v_cols, v_cols, 't' || t.table_id, v_cond);
+      EXECUTE format('INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %s',
+                     v_rel, v_cols, v_cols, pgmig.open_chunk(t));
       GET DIAGNOSTICS v_rows = ROW_COUNT;
+      PERFORM pgmig.close_chunk(t);
     EXCEPTION WHEN OTHERS THEN
       -- FDW 는 소스 DB 의 에러(ORA-xxxxx)를 DETAIL 로 줌 -> 같이 남겨야 원인을 알 수 있음
       GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT, v_det = PG_EXCEPTION_DETAIL;
@@ -995,8 +1025,9 @@ BEGIN
         -- 행 전체를 text 로 만든 뒤 64bit 해시, 그 합(순서 무관)을 비교
         v_agg := format('count(*), coalesce(sum(hashtextextended(ROW(%s)::text, 0)::numeric), 0)',
                         pgmig.cols(t.table_id));
-        EXECUTE format('SELECT %s FROM pgmig_stage.%I WHERE %s', v_agg, 't' || t.table_id, v_cond)
+        EXECUTE format('SELECT %s FROM %s', v_agg, pgmig.open_chunk(t))
           INTO s_cnt, s_hash;
+        PERFORM pgmig.close_chunk(t);
         EXECUTE format('SELECT %s FROM %s WHERE %s', v_agg, v_rel, v_cond)
           INTO t_cnt, t_hash;
       END IF;
@@ -1028,7 +1059,7 @@ DECLARE
   r record;
 BEGIN
   FOR r IN
-    SELECT c.oid, c.conname, c.conrelid::regclass AS ch, c.confrelid::regclass AS pa,
+    SELECT c.oid, c.conname, c.convalidated, c.conrelid::regclass AS ch, c.confrelid::regclass AS pa,
            (SELECT string_agg(format('c.%I IS NOT NULL', a.attname), ' AND ')
               FROM unnest(c.conkey) k JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k) AS notnull,
            (SELECT string_agg(format('p.%I = c.%I', pa.attname, ca.attname), ' AND ')
@@ -1040,7 +1071,8 @@ BEGIN
        AND (c.conrelid  IN (SELECT to_regclass(pgmig.rel(x)) FROM unnest(p_tables) x)
          OR c.confrelid IN (SELECT to_regclass(pgmig.rel(x)) FROM unnest(p_tables) x))
   LOOP
-    fk := r.conname; child := r.ch::text; parent := r.pa::text;
+    fk := r.conname || CASE WHEN r.convalidated THEN '' ELSE ' (NOVALIDATE 제약 -> 소스에 원래 있던 위반일 수 있음)' END;
+    child := r.ch::text; parent := r.pa::text;
     EXECUTE format('SELECT count(*) FROM %s c WHERE %s AND NOT EXISTS (SELECT 1 FROM %s p WHERE %s)',
                    r.ch, r.notnull, r.pa, r.joincond) INTO orphans;
     RETURN NEXT;
@@ -1068,13 +1100,14 @@ BEGIN
                    WHEN s.h IS NULL THEN 'source 에 없음'
                    ELSE '값 다름' END
       FROM (SELECT ROW(%1$s)::text AS k, hashtextextended(ROW(%2$s)::text, 0) AS h
-              FROM pgmig_stage.%3$I WHERE %5$s) s
+              FROM %3$s) s
       FULL JOIN
            (SELECT ROW(%1$s)::text AS k, hashtextextended(ROW(%2$s)::text, 0) AS h
               FROM %4$s WHERE %5$s) t USING (k)
      WHERE s.h IS DISTINCT FROM t.h
      ORDER BY 1 LIMIT %6$s $q$,
-    v_pk, v_cols, 't' || t.table_id, pgmig.rel(t.table_id), v_cond, p_limit);
+    v_pk, v_cols, pgmig.open_chunk(t), pgmig.rel(t.table_id), v_cond, p_limit);
+  PERFORM pgmig.close_chunk(t);
 END $$;
 
 -- ---------------------------------------------------------------------

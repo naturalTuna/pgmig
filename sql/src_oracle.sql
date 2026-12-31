@@ -345,7 +345,8 @@ BEGIN
 END $$;
 
 -- stage foreign table DDL (컬럼은 column_id 순서 = oracle_fdw 매칭 순서)
-CREATE FUNCTION pgmig.src_oracle_stage_sql(p_table int) RETURNS text LANGUAGE plpgsql AS $$
+--   p_name / p_where 를 주면 그 조건을 오라클 쿼리 안에 넣은 청크 전용 테이블
+CREATE FUNCTION pgmig.ora_stage_sql(p_table int, p_name text, p_where text) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE
   t       pgmig.tables;
   v_strip boolean := pgmig.cfg('ora_strip_zeros', 'off') = 'on';
@@ -359,12 +360,12 @@ BEGIN
            ', ' ORDER BY pos)
     INTO v_cols FROM pgmig.columns WHERE table_id = p_table;
 
-  IF v_scn IS NULL THEN
+  IF v_scn IS NULL AND p_where IS NULL THEN
     v_opts := format('schema %L, table %L', t.src_schema, t.src_table);
   ELSE
-    v_opts := format('table %L', format('(SELECT %s FROM %s)',
+    v_opts := format('table %L', format('(SELECT %s FROM %s%s)',
                 (SELECT string_agg(pgmig.ora_q(src_col), ', ' ORDER BY pos) FROM pgmig.columns WHERE table_id = p_table),
-                pgmig.ora_from(p_table)));
+                pgmig.ora_from(p_table), coalesce(' WHERE ' || p_where, '')));
   END IF;
   v_opts := v_opts || format(', readonly ''true'', prefetch %L, max_long %L',
                              pgmig.cfg('ora_prefetch', '1000'), pgmig.cfg('ora_max_long', '32767'));
@@ -372,7 +373,23 @@ BEGIN
     v_opts := v_opts || format(', lob_prefetch %L', pgmig.cfg('ora_lob_prefetch'));
   END IF;
   RETURN format('CREATE FOREIGN TABLE pgmig_stage.%I (%s) SERVER pgmig_src OPTIONS (%s)',
-                't' || p_table, v_cols, v_opts);
+                p_name, v_cols, v_opts);
+END $$;
+
+CREATE FUNCTION pgmig.src_oracle_stage_sql(p_table int) RETURNS text
+LANGUAGE sql AS $$ SELECT pgmig.ora_stage_sql(p_table, 't' || p_table, NULL) $$;
+
+-- DATE 컬럼으로 나눈 청크는 조건을 오라클 쿼리 안에 TO_DATE 로 직접 넣음
+--   oracle_fdw 는 timestamp 조건을 CAST('..' AS TIMESTAMP) 로 보내는데, DATE 컬럼과 비교하면 오라클이 컬럼을 변환해서
+--   인덱스와 파티션 프루닝을 못 씀 -> 청크마다 테이블 전체를 읽음 (실제 19c 에서 확인)
+CREATE FUNCTION pgmig.src_oracle_chunk_sql(t pgmig.tasks) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  IF t.split_kind = 'time' AND (t.lo IS NOT NULL OR t.hi IS NOT NULL)
+     AND EXISTS (SELECT FROM pgmig.columns c
+                  WHERE c.table_id = t.table_id AND c.tgt_col = t.pk_col AND c.src_type = 'DATE') THEN
+    RETURN pgmig.ora_stage_sql(t.table_id, 'c' || t.id, pgmig.ora_cond(t.table_id, t.pk_col, t.lo, t.hi, t.split_kind));
+  END IF;
+  RETURN NULL;
 END $$;
 
 -- ---------------------------------------------------------------------
@@ -605,7 +622,8 @@ BEGIN
 
   INSERT INTO pgmig.issues (level, object, msg)
   SELECT 'WARN', c.owner || '.' || c.table_name || '.' || c.column_name,
-         c.data_type || ': PostgreSQL 은 마이크로초(6자리)까지 -> 초 이하 7자리부터 반올림됨 (full 검증도 같은 값으로 봄)'
+         c.data_type || ': PostgreSQL 은 마이크로초(6자리)까지 -> 초 이하 7자리부터 반올림됨 (full 검증도 같은 값으로 봄). '
+         || '23:59:59.9999995 이상은 다음 날이 됨 (9999-12-31 23:59:59.999999999 -> 10000-01-01)'
     FROM pgmig.oc_columns c JOIN pgmig.tables t ON t.src_schema = c.owner AND t.src_table = c.table_name
    WHERE c.data_type ~ '^TIMESTAMP\([7-9]\)';
 
