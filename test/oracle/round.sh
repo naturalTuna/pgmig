@@ -103,6 +103,15 @@ fingerprint() {
   grep -E '실패|ORA-|SP2-' "$WORK/fp.log" | sed 's/^/  /'
   [[ -s "$WORK/bench_fp_oracle.csv" ]] || die "정답지가 안 만들어짐. $WORK/fp.log 확인"
   sed -i '/^[[:space:]]*$/d' "$WORK/bench_fp_oracle.csv"
+  # 표 하나라도 빠진 정답지로 채점하면 안 되므로 여기서 멈춤
+  local want got
+  want=$(num "SELECT COUNT(*) FROM dba_tables WHERE owner IN ($own) AND temporary = 'N' AND nested = 'NO' AND (iot_type IS NULL OR iot_type = 'IOT') AND secondary = 'N' AND table_name NOT LIKE 'BIN\$%';")
+  got=$(num "SELECT COUNT(*) FROM PGMIG_FP.FP WHERE metric = 'rows';")
+  if [[ "$want" != "$got" ]] || grep -qE '실패:|ORA-[0-9]+|SP2-[0-9]+' "$WORK/fp.log"; then
+    echo "  [FAIL] 정답지 테이블: $got (기대 $want)"
+    die "정답지가 불완전함. 데이터는 들어가 있으니 고친 뒤 'bash round.sh fp' 만 다시. 로그: $WORK/fp.log"
+  fi
+  echo "  [PASS] 정답지 테이블: $got"
   echo "  $WORK/bench_fp_oracle.csv ($(($(wc -l < "$WORK/bench_fp_oracle.csv") - 1))줄)"
 }
 

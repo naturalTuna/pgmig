@@ -26,6 +26,11 @@
 -- =====================================================================
 CREATE SCHEMA IF NOT EXISTS bench_fp;
 CREATE TABLE IF NOT EXISTS bench_fp.ora (owner text, tab text, col text, metric text, val text);
+-- SQL*Plus CSV 는 NULL 을 "" 로 쓸 수 있고 \copy 는 그걸 빈 문자열로 읽음 -> NULL 로 통일 (오라클은 원래 둘이 같음)
+CREATE OR REPLACE FUNCTION bench_fp.ora_null() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.col := NULLIF(NEW.col, ''); NEW.val := NULLIF(NEW.val, ''); RETURN NEW; END $$;
+DROP TRIGGER IF EXISTS ora_null ON bench_fp.ora;
+CREATE TRIGGER ora_null BEFORE INSERT ON bench_fp.ora FOR EACH ROW EXECUTE FUNCTION bench_fp.ora_null();
 
 CREATE OR REPLACE FUNCTION bench_fp.h8(text) RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS
 $$ SELECT ('x' || substr(md5($1), 1, 8))::bit(32)::bigint $$;
