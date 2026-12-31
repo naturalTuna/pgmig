@@ -15,7 +15,7 @@ check() { if [ "$2" = "$3" ]; then ok "$1 ($2)"; else bad "$1: 기대=$3 실제=
 tq() { "${P[@]}" -d pgmig_st_tgt -At -c "$1"; }
 
 "${P[@]}" -d postgres -c "DROP DATABASE IF EXISTS pgmig_st_src" -c "DROP DATABASE IF EXISTS pgmig_st_tgt" \
-                      -c "CREATE DATABASE pgmig_st_src" -c "CREATE DATABASE pgmig_st_tgt"
+                      -c "CREATE DATABASE pgmig_st_src" -c "CREATE DATABASE pgmig_st_tgt ${SELFTEST_DBOPT:-}"
 
 "${P[@]}" -d pgmig_st_src <<'SQL'
 CREATE SCHEMA app;
@@ -48,9 +48,15 @@ INSERT INTO app.skew SELECT 1000000000000 + g, 's' || g FROM generate_series(1, 
 -- 복합 PK (숫자 선두 컬럼) — 선두 컬럼으로 분할
 CREATE TABLE app.events (dev int, seq int, val text, PRIMARY KEY (dev, seq));
 INSERT INTO app.events SELECT g % 50, g, 'e' || g FROM generate_series(1, 25000) g;
--- 문자 PK 대형 테이블 — 1청크, WARN 대상
+-- 문자 PK 대형 테이블 — 바이트 순서로 분할. 정렬 규칙마다 순서가 달라지는 값(대소문자, 기호, 한글)을 섞음
 CREATE TABLE app.textpk (code varchar(20) PRIMARY KEY, v int);
-INSERT INTO app.textpk SELECT 'C' || lpad(g::text, 8, '0'), g FROM generate_series(1, 25000) g;
+INSERT INTO app.textpk SELECT (ARRAY['C', 'c', 'C-', 'b_', 'C한'])[1 + g % 5] || lpad(g::text, 8, '0'), g FROM generate_series(1, 25000) g;
+-- CHAR(n) 복합 PK 의 문자 선두 컬럼 (뒤 공백, 중복값)
+CREATE TABLE app.chrpk (br char(8), seq int, v text, PRIMARY KEY (br, seq));
+INSERT INTO app.chrpk SELECT (ARRAY['A1', 'a1', 'B', 'B-1', 'b'])[1 + g % 5] || (g % 40), g, 'v' || g FROM generate_series(1, 25000) g;
+-- 한글로만 된 문자 PK — ASCII 경계를 만들 수 없어 1청크, WARN 대상
+CREATE TABLE app.korpk (code varchar(30) PRIMARY KEY, v int);
+INSERT INTO app.korpk SELECT '가나' || g, g FROM generate_series(1, 25000) g;
 -- SPLIT_COLS: 문자 PK 대형 테이블을 시각 컬럼으로 분할 (일부 NULL, 밀리초 포함)
 CREATE TABLE app.logs (lid varchar(20) PRIMARY KEY, created timestamp, msg text);
 INSERT INTO app.logs
@@ -85,7 +91,7 @@ cd "$WORK"
 echo "== install / analyze =="
 "$M" install
 "$M" analyze
-check "이관 대상 테이블 수" "$(tq "SELECT count(*) FROM pgmig.tables WHERE migrate")" 12
+check "이관 대상 테이블 수" "$(tq "SELECT count(*) FROM pgmig.tables WHERE migrate")" 14
 check "미지원 타입(배열) 테이블 제외" "$(tq "SELECT migrate FROM pgmig.tables WHERE src_table = 'arr'")" f
 check "PK 없는 테이블 경고" "$(tq "SELECT count(*) FROM pgmig.issues WHERE level = 'WARN' AND object = 'app.nopk'")" 1
 
@@ -107,8 +113,10 @@ echo "== schema / data =="
 check "orders 청크 수" "$(tq "SELECT count(*) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = 'orders'")" 10
 check "skew 청크 수 (분위수 분할)" "$(tq "SELECT count(*) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = 'skew'")" 3
 check "events 청크 수 (복합 PK 선두 컬럼 분할)" "$(tq "SELECT count(*) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = 'events'")" 3
-check "문자 PK 대형 테이블 1청크 경고" "$(tq "SELECT count(*) FROM pgmig.issues WHERE level = 'WARN' AND object = 'app.textpk' AND msg LIKE '%1청크%'")" 1
+check "ASCII 경계를 못 만드는 문자 PK 는 1청크 + 경고" "$(tq "SELECT count(*) FROM pgmig.issues WHERE level = 'WARN' AND object = 'app.korpk' AND msg LIKE '%1청크%'")" 1
 tcnt() { tq "SELECT count(*) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = '$1' ${2:+AND $2}"; }
+check "문자 PK 자동 분할 (textpk)" "$(tcnt textpk "k.split_kind = 'text' AND k.pk_col = 'code'")" 3
+check "CHAR 복합 PK 선두 컬럼 분할 (chrpk)" "$(tcnt chrpk "k.split_kind = 'text' AND k.pk_col = 'br'")" 3
 check "SPLIT_COLS 시각 컬럼 분할 (logs)" "$(tcnt logs "k.split_kind = 'time' AND k.pk_col = 'created'")" 3
 check "SPLIT_COLS 숫자 컬럼 분할 (PK 없는 meas)" "$(tcnt meas "k.split_kind = 'num' AND k.pk_col = 'grp'")" 3
 check "SPLIT_COLS 테이블은 1청크 경고 없음" "$(tq "SELECT count(*) FROM pgmig.issues WHERE level = 'WARN' AND object IN ('app.logs', 'app.meas') AND msg LIKE '%1청크%'")" 0
@@ -149,13 +157,16 @@ SKEW_MAX=$(tq "SELECT max(n) FROM (SELECT (SELECT count(*) FROM app_new.skew s W
                 FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = 'skew') x")
 [ "$SKEW_MAX" -le 11000 ] && ok "skew 청크 최대 ${SKEW_MAX}행 (균등 분할이면 29000)" || bad "skew 청크 불균형: 최대 ${SKEW_MAX}행"
 check "events 적재 건수" "$(tq "SELECT count(*) FROM app_new.events")" 25000
+check "textpk/chrpk/korpk 적재 건수" "$(tq "SELECT (SELECT count(*) FROM app_new.textpk) || '/' || (SELECT count(*) FROM app_new.chrpk) || '/' || (SELECT count(*) FROM app_new.korpk)")" "25000/25000/25000"
+TXT_MAX=$(tq "SELECT max(rows) FROM pgmig.tasks WHERE split_kind = 'text'")
+[ "$TXT_MAX" -le 12000 ] && ok "문자 PK 청크 최대 ${TXT_MAX}행" || bad "문자 PK 청크 불균형: 최대 ${TXT_MAX}행"
 check "logs 적재 건수 (NULL 시각 포함)" "$(tq "SELECT count(*) FROM app_new.logs")" 25000
 check "meas 적재 건수 (PK 없음, NULL 포함)" "$(tq "SELECT count(*) FROM app_new.meas")" 25000
 check "대소문자 혼용 이름 유지" "$(tq "SELECT count(*) FROM app_new.\"MixedCase\" WHERE \"Val\" IS NOT NULL")" 300
 
 echo "== index / verify / fk =="
 "$M" index
-check "PK 생성" "$(tq "SELECT count(*) FROM pg_constraint WHERE contype = 'p' AND connamespace = 'app_new'::regnamespace")" 10
+check "PK 생성" "$(tq "SELECT count(*) FROM pg_constraint WHERE contype = 'p' AND connamespace = 'app_new'::regnamespace")" 12
 check "인덱스(DESC) 생성" "$(tq "SELECT count(*) FROM pg_indexes WHERE indexname = 'orders_cust_created_ix' AND indexdef LIKE '%created DESC%'")" 1
 check "시퀀스 다음 값" "$(tq "SELECT nextval('app_new.order_seq')")" 300001
 check "실패 DDL 은 기록만 하고 진행" "$(tq "SELECT count(*) FROM pgmig.ddl WHERE status = 'failed' AND object LIKE '%orders_bad_ck'")" 1
@@ -218,6 +229,8 @@ sq "UPDATE app.orders SET memo = '소스 변경' WHERE id = 150003;             
       FROM generate_series(1, 500) g;                                       -- 시각 범위 밖 신규
     INSERT INTO app.logs VALUES ('NNULL', NULL, 'null 시각');               -- NULL -> 첫 청크
     INSERT INTO app.meas SELECT 100000 + g, g FROM generate_series(1, 300) g;
+    INSERT INTO app.textpk VALUES ('zzz-new', 1), ('A-first', 2), ('C한글new', 3);  -- 문자 PK: 끝 / 처음 / 중간에 신규
+    UPDATE app.chrpk SET v = 'chg' WHERE br = 'B-12' AND seq = (SELECT min(seq) FROM app.chrpk WHERE br = 'B-12');
     UPDATE app.meas SET v = v + 1 WHERE grp = 5                             -- PK 없는 테이블 값 변경" >/dev/null
 TAIL=$(tq "SELECT k.id FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = 'orders' AND k.hi IS NULL")
 TAIL_FIN=$(tq "SELECT finished FROM pgmig.tasks WHERE id = $TAIL")
@@ -243,6 +256,7 @@ H="SELECT sum(hashtextextended(x::text, 0)) FROM"
 check "전 컬럼 해시 = 소스 (orders/logs/meas)" \
       "$(tq "$H app_new.orders x")/$(tq "$H app_new.logs x")/$(tq "$H app_new.meas x")" \
       "$(sq "$H app.orders x")/$(sq "$H app.logs x")/$(sq "$H app.meas x")"
+check "문자 PK 테이블 해시 = 소스 (textpk/chrpk)" "$(tq "$H app_new.textpk x")/$(tq "$H app_new.chrpk x")" "$(sq "$H app.textpk x")/$(sq "$H app.chrpk x")"
 rc=0; "$M" sync >"$WORK/sync2.log" 2>&1 || rc=$?
 check "변경 없을 때 sync 재실행: 새 청크/재적재 없음" "$rc/$(grep -c '재이관 (해당' "$WORK/sync2.log" || true)" "0/0"
 
@@ -251,6 +265,7 @@ echo "== report / cleanup =="
 check "리포트 생성" "$(grep -c '== 2. 테이블별 결과 ==' "$WORK/report.txt")" 1
 cp "$WORK/report.txt" /tmp/pgmig_selftest_report.txt
 "$M" cleanup
+check "cleanup 후 임시 인덱스(pgmig_tx_*) 없음" "$(tq "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'pgmig_tx%'")" 0
 check "cleanup 후 pgmig 스키마" "$(tq "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'pgmig%'")" 0
 check "cleanup 후 foreign server" "$(tq "SELECT count(*) FROM pg_foreign_server")" 0
 check "cleanup 후 postgres_fdw 확장" "$(tq "SELECT count(*) FROM pg_extension WHERE extname = 'postgres_fdw'")" 0

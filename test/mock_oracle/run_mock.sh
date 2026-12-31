@@ -92,6 +92,13 @@ chk "DATE 컬럼: TO_DATE(인덱스 사용 가능), 초 단위로 올림" \
 chk "DATE 컬럼 epoch 식 (분위수/min/max 용)" \
     "SELECT pgmig.ora_split_expr($TID, 'order_date', 'time')" \
     "((CAST(\"ORDER_DATE\" AS DATE) - DATE '1970-01-01') * 86400)"
+"${P[@]}" -d $DB -c "INSERT INTO pgmig.tbounds VALUES (900001, 0, 'A-01'), (900002, 0, 'B_02')"
+CID="(SELECT table_id FROM pgmig.columns WHERE src_type LIKE 'VARCHAR2%' ORDER BY table_id, pos LIMIT 1)"
+CCOL=$("${P[@]}" -d $DB -At -c "SELECT tgt_col FROM pgmig.columns WHERE src_type LIKE 'VARCHAR2%' ORDER BY table_id, pos LIMIT 1")
+CSRC=$("${P[@]}" -d $DB -At -c "SELECT src_col FROM pgmig.columns WHERE src_type LIKE 'VARCHAR2%' ORDER BY table_id, pos LIMIT 1")
+chk "문자 PK 범위" "SELECT pgmig.ora_cond($CID, '$CCOL', 900001, 900002, 'text')" "\"$CSRC\" >= 'A-01' AND \"$CSRC\" < 'B_02'"
+chk "문자 PK 청크는 조건을 오라클 쿼리 안에 넣음" \
+    "SELECT pgmig.src_oracle_chunk_sql(jsonb_populate_record(NULL::pgmig.tasks, jsonb_build_object('id', 7, 'table_id', $CID, 'pk_col', '$CCOL', 'split_kind', 'text', 'hi', 900001))) LIKE '%WHERE (\"$CSRC\" < A-01 OR \"$CSRC\" IS NULL))%'" t
 chk "숫자 PK 는 기존과 같음" "SELECT pgmig.ora_cond($TID, 'order_id', 3, NULL, NULL)" "\"ORDER_ID\" >= 3"
 chk "PG 쪽 조건 (stage foreign table 로 push down)" \
     "SELECT pgmig.cond('order_date', 1704067200.5, NULL, 'time')" "order_date >= '2024-01-01 00:00:00.500000+00'"

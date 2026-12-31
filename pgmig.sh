@@ -297,7 +297,16 @@ run_ddl_phase() {  # $1=phase  $2=설명
   fi
 }
 
+# 문자 PK 로 나눈 테이블의 target 범위 조회용 임시 인덱스 (이미 있으면 그대로. cleanup 이 지움)
+text_index() {
+  [ "$(q "SELECT count(*) FROM pgmig.tasks WHERE split_kind = 'text' AND pgmig.split_ref(pk_col, 'text') LIKE '%COLLATE%'
+                 AND to_regclass(format('%I.%I', (SELECT tgt_schema FROM pgmig.tables t WHERE t.id = table_id), 'pgmig_tx_' || table_id)) IS NULL")" = 0 ] && return 0
+  log "문자 PK 분할 테이블에 임시 인덱스 생성 (pgmig_tx_*)"
+  q "CALL pgmig.text_index()"
+}
+
 do_verify() {  # $1=mode ; v_status='pending' 인 청크만 검증.  0 OK / 1 불일치·미검증 / 3 마감으로 남음
+  text_index
   run_workers "CALL pgmig.verify_worker('$1', $DL_STOP)" \
     "SELECT format('검증 %s/%s, OK %s, 불일치 %s, 에러 %s', count(*) FILTER (WHERE v_status IN ('ok', 'mismatch', 'error')), count(*), count(*) FILTER (WHERE v_status = 'ok'), count(*) FILTER (WHERE v_status = 'mismatch'), count(*) FILTER (WHERE v_status = 'error')) FROM pgmig.tasks WHERE status = 'done'"
   q "UPDATE pgmig.tasks SET v_status = 'pending', pid = NULL
@@ -347,6 +356,7 @@ cmd_repair() {
   log "불일치 청크 ${n}개 재이관 (해당 범위 삭제 후 다시 적재$(dl_msg))"
   reset_stale
   q "CALL pgmig.make_stage(true)"
+  text_index
   load_chunks || rc=$?
   [ $rc -eq 1 ] && return 1
   q "UPDATE pgmig.tasks SET v_status = 'pending' WHERE status = 'done' AND v_status IS NULL" >/dev/null
@@ -572,6 +582,9 @@ BEGIN
   FOR r IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'pgmig_stage' AND c.relkind = 'f' LOOP
     EXECUTE format('DROP FOREIGN TABLE pgmig_stage.%I', r.relname);
+  END LOOP;
+  FOR r IN SELECT DISTINCT t.tgt_schema, k.table_id FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE k.split_kind = 'text' LOOP
+    EXECUTE format('DROP INDEX IF EXISTS %I.%I', r.tgt_schema, 'pgmig_tx_' || r.table_id);
   END LOOP;
 END $$;
 DROP SCHEMA pgmig_stage;

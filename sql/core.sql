@@ -182,6 +182,7 @@ CREATE TABLE pgmig.tasks (
   table_id  int NOT NULL,
   pk_col    text,              -- 분할 컬럼 (숫자 PK 또는 SPLIT_COLS 로 지정한 컬럼). NULL 이면 테이블 통째로 1청크
   split_kind text,             -- NULL = 숫자 PK / num = 지정한 숫자 컬럼 / time = 지정한 날짜·시각 컬럼(lo/hi 는 epoch 초)
+                               --   text = 문자 PK (lo/hi 는 pgmig.tbounds 의 id)
                                --   num/time 은 NOT NULL 보장이 없으므로 첫 청크(하한 없음)가 NULL 값 행도 가져감
   lo        numeric,           -- col >= lo  (NULL = 하한 없음)
   hi        numeric,           -- col <  hi  (NULL = 상한 없음)
@@ -201,6 +202,9 @@ CREATE TABLE pgmig.tasks (
   v_at      timestamptz,
   pid       int                -- 이 청크를 잡은 워커 세션 pid (살아 있는 세션의 running 은 다른 실행이 건드리지 않음)
 );
+-- 문자 분할의 경계값. 한 테이블 안에서 id 순서 = 바이트 순서
+--   경계값은 ASCII 만 씀: 한글 등은 어느 문자셋에서나 ASCII 보다 크므로 소스 문자셋(MS949, UTF8)과 상관없이 양쪽 비교 결과가 같음
+CREATE TABLE pgmig.tbounds (id serial PRIMARY KEY, table_id int NOT NULL, v text NOT NULL);
 CREATE INDEX ON pgmig.tasks (status);
 CREATE INDEX ON pgmig.tasks (table_id);
 CREATE INDEX ON pgmig.tasks (v_status);
@@ -222,9 +226,10 @@ $$ SELECT (timestamptz '1970-01-01 00:00:00+00' + floor(e)::bigint * interval '1
 -- 청크 경계값 리터럴. time 은 '...+00' 형태 -> timestamp 컬럼은 오프셋 무시(UTC 벽시계), timestamptz 는 UTC 로 해석
 --   (time 분할의 경계값은 extract(epoch) 로 구하므로 양쪽 다 같은 시각을 가리킴)
 CREATE FUNCTION pgmig.bound_lit(p_v numeric, p_kind text) RETURNS text
-LANGUAGE sql IMMUTABLE AS
+LANGUAGE sql STABLE AS
 $$ SELECT CASE WHEN p_kind = 'time'
                THEN quote_literal(to_char(pgmig.epoch_ts(p_v), 'YYYY-MM-DD HH24:MI:SS.US') || '+00')
+               WHEN p_kind = 'text' THEN (SELECT quote_literal(b.v) FROM pgmig.tbounds b WHERE b.id = p_v)
                ELSE quote_literal(p_v::text) END $$;
 
 -- 분할 컬럼 값을 numeric 으로 (time 은 epoch 초)
@@ -239,16 +244,38 @@ LANGUAGE sql IMMUTABLE AS
 $$ SELECT CASE WHEN p_type ~ '^(smallint|integer|bigint|date|timestamp\(0\)( with(out)? time zone)?|timestamptz\(0\))$'
                  OR p_type ~ '^numeric\(\d+(,\s*0)?\)$' THEN 1 ELSE 0.000001 END $$;
 
+-- 분할 컬럼 (target 쪽 비교용). 문자는 오라클과 같은 바이트 순서로 비교해야 함
+--   DB 정렬이 이미 C 면 COLLATE 를 안 붙임 (붙이면 PK 인덱스를 못 씀)
+CREATE FUNCTION pgmig.split_ref(p_col text, p_kind text) RETURNS text
+LANGUAGE sql STABLE AS
+$$ SELECT quote_ident(p_col) || CASE WHEN p_kind = 'text' AND (SELECT datcollate NOT IN ('C', 'POSIX') OR datlocprovider <> 'c'
+                                                                 FROM pg_database WHERE datname = current_database())
+                                     THEN ' COLLATE "C"' ELSE '' END $$;
+
+-- 문자 분할 테이블은 target 범위 조회에 바이트 순서 인덱스가 필요 (없으면 청크마다 전체를 읽음). cleanup 이 지움
+CREATE PROCEDURE pgmig.text_index() LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT k.table_id, k.pk_col, t.tgt_schema FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id
+            WHERE k.split_kind = 'text' AND pgmig.split_ref(k.pk_col, 'text') LIKE '%COLLATE%' GROUP BY 1, 2, 3 ORDER BY 1 LOOP
+    IF to_regclass(format('%I.%I', r.tgt_schema, 'pgmig_tx_' || r.table_id)) IS NULL THEN
+      EXECUTE format('CREATE INDEX %I ON %s (%s)', 'pgmig_tx_' || r.table_id, pgmig.rel(r.table_id), pgmig.split_ref(r.pk_col, 'text'));
+      EXECUTE format('ANALYZE %s', pgmig.rel(r.table_id));
+      COMMIT;
+    END IF;
+  END LOOP;
+END $$;
+
 -- 청크 조건. 값은 따옴표 리터럴로 -> 컬럼 타입으로 해석되어 FDW 가 WHERE 를 소스로 push down 할 수 있음
 --   p_kind 가 num/time(SPLIT_COLS 로 지정한 컬럼)이면 첫 청크(하한 없음)가 NULL 값도 가져감 -> 누락 없음
 CREATE FUNCTION pgmig.cond(p_pk text, p_lo numeric, p_hi numeric, p_kind text DEFAULT NULL) RETURNS text
-LANGUAGE sql IMMUTABLE AS
+LANGUAGE sql STABLE AS
 $$ SELECT coalesce(nullif(concat_ws(' AND ',
-       CASE WHEN p_pk IS NOT NULL AND p_lo IS NOT NULL THEN format('%I >= %s', p_pk, pgmig.bound_lit(p_lo, p_kind)) END,
+       CASE WHEN p_pk IS NOT NULL AND p_lo IS NOT NULL THEN format('%s >= %s', pgmig.split_ref(p_pk, p_kind), pgmig.bound_lit(p_lo, p_kind)) END,
        CASE WHEN p_pk IS NOT NULL AND p_hi IS NOT NULL THEN
             CASE WHEN p_kind IS NOT NULL AND p_lo IS NULL
-                 THEN format('(%I < %s OR %I IS NULL)', p_pk, pgmig.bound_lit(p_hi, p_kind), p_pk)
-                 ELSE format('%I < %s', p_pk, pgmig.bound_lit(p_hi, p_kind)) END END), ''), 'true') $$;
+                 THEN format('(%s < %s OR %I IS NULL)', pgmig.split_ref(p_pk, p_kind), pgmig.bound_lit(p_hi, p_kind), p_pk)
+                 ELSE format('%s < %s', pgmig.split_ref(p_pk, p_kind), pgmig.bound_lit(p_hi, p_kind)) END END), ''), 'true') $$;
 
 -- ---------------------------------------------------------------------
 -- analyze : 소스 카탈로그 수집 + 공통 점검
@@ -263,7 +290,7 @@ BEGIN
     RAISE EXCEPTION '이미 schema/data 단계가 진행됨. analyze 를 다시 하려면 cleanup --force 후 재설치';
   END IF;
   TRUNCATE pgmig.tables, pgmig.partitions, pgmig.columns, pgmig.constraints, pgmig.indexes,
-           pgmig.sequences, pgmig.comments, pgmig.views, pgmig.helpers, pgmig.issues, pgmig.ddl, pgmig.tasks RESTART IDENTITY;
+           pgmig.sequences, pgmig.comments, pgmig.views, pgmig.helpers, pgmig.issues, pgmig.ddl, pgmig.tasks, pgmig.tbounds RESTART IDENTITY;
 
   EXECUTE format('CALL pgmig.%I()', 'src_' || v_type || '_catalog');
 
@@ -739,7 +766,7 @@ BEGIN
 END $$;
 
 -- SPLIT_COLS 에서 이 테이블의 분할 컬럼 찾기 ('SCHEMA.TABLE:COL,...'  테이블은 대소문자 무시, 컬럼은 소스/타깃 이름)
---   반환: col(타깃 컬럼명), kind(num/time, 지원 안 하는 타입이면 NULL), spec(설정 원문, 지정 없으면 NULL)
+--   반환: col(타깃 컬럼명), kind(num/time/text, 지원 안 하는 타입이면 NULL), spec(설정 원문, 지정 없으면 NULL)
 CREATE FUNCTION pgmig.split_col(p_table int, OUT col text, OUT kind text, OUT ctype text, OUT spec text)
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
@@ -754,7 +781,8 @@ BEGIN
   e := btrim(split_part(spec, ':', 2));
   SELECT c.tgt_col, c.tgt_type,
          CASE WHEN c.tgt_type ~ '^(smallint|integer|bigint|numeric|real|double)' THEN 'num'
-              WHEN c.tgt_type ~ '^(date|timestamp)' THEN 'time' END
+              WHEN c.tgt_type ~ '^(date|timestamp)' THEN 'time'
+              WHEN c.tgt_type ~ '^(varchar|char)' AND c.src_type !~* '^N' THEN 'text' END
     INTO col, ctype, kind
     FROM pgmig.columns c
    WHERE c.table_id = p_table AND (c.src_col = e OR c.tgt_col = e)
@@ -762,7 +790,7 @@ BEGIN
 END $$;
 
 -- 청크 계획
---   분할 컬럼: SPLIT_COLS 로 지정한 숫자/날짜 컬럼 > 숫자 PK(또는 복합 PK 의 숫자 선두 컬럼). 첫 청크 하한 / 마지막 청크 상한 없음.
+--   분할 컬럼: SPLIT_COLS 로 지정한 컬럼 > 숫자 PK > 문자 PK (복합 PK 는 선두 컬럼). 첫 청크 하한 / 마지막 청크 상한 없음.
 --   경계값: CHUNK_SPLIT=quantile(기본) 이면 소스에서 분위수(NTILE)로 → 값이 치우쳐도 청크 크기가 고름
 --           uniform 이거나 플러그인이 지원 안 하면 (max-min)/n 균등 분할 (예전 방식)
 --   분할 컬럼이 없는 큰 테이블은 1청크 → WARN 으로 알림 (병렬 / 부분 재시도 불가)
@@ -780,6 +808,7 @@ DECLARE
   v_hi     numeric;
   v_cnt    bigint;
   v_bounds numeric[];
+  v_text   text[];
   n        int;
   step     numeric;
   i        int;
@@ -793,7 +822,12 @@ BEGIN
               FROM pgmig.constraints c
               JOIN pgmig.columns col ON col.table_id = c.table_id AND col.tgt_col = c.cols[1]
              WHERE c.table_id = t.id AND c.ctype = 'p'
-               AND col.tgt_type ~ '^(smallint|integer|bigint|numeric)' LIMIT 1) AS pk
+               AND col.tgt_type ~ '^(smallint|integer|bigint|numeric)' LIMIT 1) AS pk,
+           (SELECT c.cols[1]
+              FROM pgmig.constraints c
+              JOIN pgmig.columns col ON col.table_id = c.table_id AND col.tgt_col = c.cols[1]
+             WHERE c.table_id = t.id AND c.ctype = 'p'
+               AND col.tgt_type ~ '^(varchar|char)' AND col.src_type !~* '^N' LIMIT 1) AS tpk
       FROM pgmig.tables t
      WHERE t.migrate AND NOT EXISTS (SELECT FROM pgmig.tasks k WHERE k.table_id = t.id)
      ORDER BY t.id
@@ -802,6 +836,7 @@ BEGIN
     v_bounds := NULL;
     v_col  := r.pk;
     v_kind := NULL;
+    IF r.pk IS NULL AND r.tpk IS NOT NULL THEN v_col := r.tpk; v_kind := 'text'; END IF;
 
     sc := pgmig.split_col(r.id);
     IF sc.spec IS NOT NULL THEN
@@ -812,13 +847,36 @@ BEGIN
       ELSIF sc.kind IS NULL THEN
         INSERT INTO pgmig.issues (level, object, msg)
         VALUES ('WARN', r.src_schema || '.' || r.src_table,
-                format('SPLIT_COLS 의 %s 컬럼 타입(%s)은 분할 불가 (숫자/날짜/시각만) -> 무시하고 기본 규칙으로 분할', sc.col, sc.ctype));
+                format('SPLIT_COLS 의 %s 컬럼 타입(%s)은 분할 불가 (숫자/날짜/시각/문자만) -> 무시하고 기본 규칙으로 분할', sc.col, sc.ctype));
       ELSE
         v_col := sc.col; v_kind := sc.kind;
       END IF;
     END IF;
 
-    IF v_col IS NOT NULL AND (v_force OR r.est_rows IS NULL OR r.est_rows > v_chunk) THEN
+    IF v_kind = 'text' THEN
+      IF v_force OR r.est_rows IS NULL OR r.est_rows > v_chunk THEN
+        BEGIN
+          EXECUTE format('SELECT pgmig.%I($1, NULL, NULL, NULL)', 'src_' || v_type || '_count') USING r.id INTO v_cnt;
+          UPDATE pgmig.tables SET est_rows = v_cnt WHERE id = r.id;
+          r.est_rows := v_cnt;
+          IF v_cnt > v_chunk THEN
+            EXECUTE format('SELECT pgmig.%I($1, $2, $3)', 'src_' || v_type || '_tbounds')
+              USING r.id, v_col, ceil(v_cnt::numeric / v_chunk)::int INTO v_text;
+            -- 각 경계의 ASCII 앞부분만 사용 (예: 'A01한글' -> 'A01')
+            WITH b AS (SELECT DISTINCT substring(x FROM '^[0-9A-Za-z_./:#@+=-]+') COLLATE "C" AS v FROM unnest(v_text) x),
+                 ins AS (INSERT INTO pgmig.tbounds (table_id, v) SELECT r.id, v FROM b WHERE v IS NOT NULL ORDER BY v RETURNING id)
+            SELECT array_agg(id::numeric ORDER BY id) INTO v_bounds FROM ins;
+          END IF;
+        EXCEPTION WHEN undefined_function THEN
+          v_bounds := NULL;             -- 플러그인 미지원 → 1청크
+        WHEN OTHERS THEN
+          v_bounds := NULL;
+          INSERT INTO pgmig.issues (level, object, msg)
+          VALUES ('INFO', r.src_schema || '.' || r.src_table, '문자 PK 경계 계산 실패 → 1청크로 진행: ' || SQLERRM);
+        END;
+      END IF;
+      IF v_bounds IS NULL THEN v_col := NULL; v_kind := NULL; END IF;
+    ELSIF v_col IS NOT NULL AND (v_force OR r.est_rows IS NULL OR r.est_rows > v_chunk) THEN
       EXECUTE format('SELECT lo, hi, cnt FROM pgmig.%I($1, $2, NULL, $3)', 'src_' || v_type || '_stats')
         USING r.id, v_col, v_kind INTO v_lo, v_hi, v_cnt;
       UPDATE pgmig.tables SET est_rows = v_cnt WHERE id = r.id;
@@ -865,8 +923,8 @@ BEGIN
       IF v_col IS NULL AND coalesce(r.est_rows, 0) > v_chunk * 2 THEN
         INSERT INTO pgmig.issues (level, object, msg)
         VALUES ('WARN', r.src_schema || '.' || r.src_table,
-                format('숫자 PK 가 없어 약 %s행을 1청크(한 트랜잭션)로 이관 — 병렬화 / 부분 재시도 / 시간 나눠 이관 불가. '
-                       '시간·WAL·undo 여유를 확인하고, 가능하면 SPLIT_COLS=%s:<날짜/숫자 컬럼> 으로 분할 컬럼을 지정할 것',
+                format('분할할 수 있는 PK 가 없어 약 %s행을 1청크(한 트랜잭션)로 이관 — 병렬화 / 부분 재시도 / 시간 나눠 이관 불가. '
+                       '시간·WAL·undo 여유를 확인하고, 가능하면 SPLIT_COLS=%s:<날짜/숫자/문자 컬럼> 으로 분할 컬럼을 지정할 것',
                        r.est_rows, r.src_schema || '.' || r.src_table));
       END IF;
     ELSE
@@ -893,6 +951,7 @@ END $$;
 --   마지막 청크(상한 없음)가 이미 적재됐으면: 그 청크 상한을 "target 에 적재된 최대값 다음"으로 닫고,
 --   그 뒤 범위를 새 청크(필요하면 CHUNK_ROWS 단위로 여러 개)로 추가 -> data 가 신규 행만 가져감.
 --   (안 그러면 신규 행 때문에 마지막 청크 전체가 verify 불일치 -> 통째 재이관)
+--   문자 분할은 "다음 값"을 정할 수 없어 닫지 않음 -> 신규 행이 있는 청크만 verify 불일치로 재이관
 --   기존 범위 안의 변경(UPDATE/DELETE, 늦게 들어온 작은 ID)은 verify(full) + repair 가 처리
 -- ---------------------------------------------------------------------
 CREATE FUNCTION pgmig.catchup()
@@ -916,6 +975,7 @@ BEGIN
       FROM pgmig.tasks k
       JOIN pgmig.columns c ON c.table_id = k.table_id AND c.tgt_col = k.pk_col
      WHERE k.pk_col IS NOT NULL AND k.hi IS NULL AND k.status = 'done'
+       AND k.split_kind IS DISTINCT FROM 'text'
      ORDER BY k.id
   LOOP
     EXECUTE format('SELECT max(%s) FROM %s WHERE %s', pgmig.split_expr(r.pk_col, r.split_kind),

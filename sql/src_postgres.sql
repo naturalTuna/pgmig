@@ -112,3 +112,13 @@ BEGIN
     USING p_n INTO r;
   RETURN r[2:];
 END $$;
+
+-- 문자 PK 분위수 경계 (바이트 순서)
+CREATE FUNCTION pgmig.src_postgres_tbounds(p_table int, p_col text, p_n int) RETURNS text[] LANGUAGE plpgsql AS $$
+DECLARE r text[];
+BEGIN
+  EXECUTE format('SELECT array_agg(DISTINCT b ORDER BY b) FROM (SELECT min(v) AS b FROM (SELECT v, ntile($1) OVER (ORDER BY v) AS t
+                    FROM (SELECT %1$I::text COLLATE "C" AS v FROM pgmig_stage.%2$I WHERE %1$I IS NOT NULL) a) s GROUP BY t) x', p_col, 't' || p_table)
+    USING p_n INTO r;
+  RETURN r[2:];
+END $$;
