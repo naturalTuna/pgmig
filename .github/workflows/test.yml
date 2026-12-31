@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [18, 17, 16, 15, 14]
+        pg: [19, 18, 17, 16, 15]      # 커뮤니티가 지원하는 버전만. EOL 되면 뺌
     env:
       PG: ${{ matrix.pg }}
       PGHOST: /var/run/postgresql
@@ -49,7 +49,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash test/selftest.sh
       - name: 전체 흐름 — 정렬이 바이트 순서와 다른 DB (ICU ko)
-        if: ${{ !cancelled() && matrix.pg >= 15 }}
+        if: ${{ !cancelled() }}
         run: SELFTEST_DBOPT="TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'ko' LOCALE 'C.UTF-8'" bash test/selftest.sh
       - name: 가짜 오라클 딕셔너리 (test/mock_oracle)
         if: ${{ !cancelled() }}
@@ -57,6 +57,14 @@ jobs:
       - name: fdw 스크립트 (test/fdw)
         if: ${{ !cancelled() }}
         run: PG_CONFIG="/usr/lib/postgresql/$PG/bin/pg_config" bash test/fdw/run_fdw.sh
+      - name: oracle_fdw 가 이 PG 에서 컴파일되는지 (Oracle 파일이 필요 없는 부분만)
+        if: ${{ !cancelled() }}
+        run: |
+          source fdw/versions.conf
+          mkdir "$RUNNER_TEMP/of" && cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o of.tgz "$FDW_URL" && echo "$FDW_SHA  of.tgz" | sha256sum -c -
+          tar -xzf of.tgz -C of --strip-components=1
+          make -C of PG_CONFIG="/usr/lib/postgresql/$PG/bin/pg_config" oracle_fdw.o
   package:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
