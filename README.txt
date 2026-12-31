@@ -271,7 +271,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   뷰 7개 / 인덱스 6개    1 / 5 (측정 당시)          4 / 6
   PL/SQL, 트리거         변환 안 함                 변환해 줌 <- ora2pg 가 나음
   * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
-  * 뷰는 "만들어졌는지" 만 셈. 이후 pgmig 에 SQL 변환과 viewcheck(결과 비교)를 추가함 -> 실제 오라클 재측정 전
+  * 뷰는 "만들어졌는지" 만 셈. 이후 pgmig 에 SQL 변환과 viewcheck(결과 비교)를 추가함. 이 표의 데이터로는 재측정 전
 
 [실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
   데이터: orders 100만 / skew 30만(PK 치우침) / events 25만(복합 PK) / textpk 25만(문자 PK)
@@ -312,6 +312,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - 정합성 루프       소스 변경 5건, 타깃 손상 5건을 verify 가 모두 찾고 repair 로 복구
   - 나눠 이관 + sync  마감 멈춤 -> 이어서 -> 소스의 신규/수정/삭제 반영 -> 230개 지표 전부 일치
   - 파티션 없는 날짜  청크 실패, 기존 데이터 유지, 파티션 추가 후 이어서 완료
+  - 뷰 변환 + 비교    3회차 데이터: 뷰 12개 중 11개 생성(PIVOT 만 실패), viewcheck 로 11개 모두 오라클 뷰와 전 행 일치
+                      (확인된 변환: (+) 조인, NVL, NVL2, ADD_MONTHS, TRUNC(SYSDATE), 스키마/한글 이름)
 
 오라클 없이 돌리는 자동 테스트
   - test/selftest.sh (PG16 + postgres_fdw) 68개 항목 통과
@@ -330,7 +332,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
-  - 새 SQL 변환과 viewcheck 의 실제 오라클 실행 (지금은 가짜 딕셔너리 + PostgreSQL 끼리만 확인)
+  - DECODE, ROWNUM, LISTAGG, TRUNC(컬럼) 등 나머지 SQL 변환의 실제 오라클 비교 (지금은 test/convert 의 계산값으로만 확인)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인
