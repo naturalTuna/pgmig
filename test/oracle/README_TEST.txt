@@ -2,12 +2,16 @@ pgmig Oracle -> PostgreSQL 실전 테스트 가이드
 =====================================================================
 
 파일
+  ROUNDS.txt                     3회차로 나눠 진행하는 법 (이 문서는 그중 1회차 상세)
+  round.sh                       오라클 서버에서 실행: 삭제 + 적재 + 확인 + 정답지
   01_oracle_testdata.sql         오라클에 테스트 스키마/데이터 생성 (성공 + 실패 케이스 전부)
   02_oracle_change_after_load.sql 시나리오 A: 이관 후 소스가 바뀐 경우
   03_pg_corrupt_target.sql       시나리오 B: target 데이터가 깨진 경우
   04_oracle_daily_changes.sql    시나리오 D: 며칠에 나눠 이관하는 도중 소스가 바뀌는 경우 (마감 / SPLIT_COLS / sync)
   05_bench_data.sql              다른 툴과 비교용 데이터 (PGMIG_BENCH)        -> bench/ORACLE_BENCH_GUIDE.txt
   06_bench_fingerprint.sql       오라클에서 직접 계산한 지문 (툴과 무관한 정답지)
+  07_ops_data.sql                3회차 데이터 (PGMIG_OPS / PGMIG_HIST)
+  08_ops_changes.sql             3회차 이관 중 소스 변경 (round.sh change 1~4)
   check_result.sql               target 에서 결과 자동 확인 (PASS/FAIL/SKIP)
   ../../conf/pgmig.conf.oracle-test  이 테스트용 설정
 
