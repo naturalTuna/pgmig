@@ -24,6 +24,7 @@ sql/src_oracle.sql              Oracle 플러그인 (딕셔너리 수집, 타입
 sql/src_postgres.sql            PostgreSQL 플러그인 (selftest 용)
 test/selftest.sh                PG->PG 로 코어 흐름(이관/검증/불일치/재이관/삭제) 점검
 test/mock_oracle/               오라클 없이 오라클 플러그인 변환 로직 점검 (가짜 딕셔너리)
+test/convert/                   오라클 SQL -> PostgreSQL 변환 점검 (변환한 문장을 실행해서 값으로 확인)
 test/oracle/                    실제 오라클로 하는 테스트 (데이터 생성 스크립트, 시나리오, 결과 확인)
                                 -> test/oracle/ROUNDS.txt 부터 읽을 것 (README_TEST.txt 는 1회차 상세)
 test/oracle/ROUNDS.txt          실제 오라클 테스트 3회차 진행법 (round.sh 로 지우고 넣고 확인)
@@ -66,7 +67,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   ./pgmig.sh diff 12       # 불일치 청크(태스크 12)에서 어떤 PK 가 다른지
   ./pgmig.sh repair        # 불일치 청크만 삭제 후 재이관 + 재검증
   ./pgmig.sh fk            # FK 생성
-  ./pgmig.sh view          # 뷰 생성 시도 (의존 순서 자동, 실패분은 수동 가이드)
+  ./pgmig.sh view          # 뷰 변환 + 생성 시도 (의존 순서 자동, 실패분은 수동 가이드)
+  ./pgmig.sh viewcheck     # 만든 뷰의 결과를 오라클 뷰와 비교 (건수 + 전 행 해시, 다르면 예시 행 표시)
   ./pgmig.sh report r.txt  # 최종 리포트 r.txt + 수동 작업 폴더 r_manual/
   ./pgmig.sh resolved 85   # 실패 DDL #85 를 수동으로 처리했다고 표시
   ./pgmig.sh cleanup       # 전 청크 검증 OK 일 때만 삭제됨 (최종 리포트 자동 저장)
@@ -198,18 +200,25 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   CHECK         식 변환 후 생성 시도 (실패 -> 가이드)
   NOVALIDATE    CHECK/FK 는 NOT VALID 로 생성 + WARN
   인덱스        일반/복합/UNIQUE/DESC. 비트맵/리버스 -> btree. 함수기반은 식 변환 후 시도
+                TO_CHAR(날짜) 인덱스는 <스키마>.ora_to_char() 를 만들어 사용 (이관 후에도 남음)
   default       리터럴, SYSDATE, SYSTIMESTAMP, NVL, EMPTY_CLOB, seq.NEXTVAL 등 변환 후 시도
   시퀀스        현재 값(last_number)부터, CYCLE/CACHE/감소 시퀀스 포함
   identity      ALWAYS / BY DEFAULT, 소스 다음 값부터 (NUMBER -> bigint)
   코멘트        테이블/컬럼
   파티션        RANGE / LIST / HASH / 복합(RANGE-LIST 등 2단계), 다중 컬럼 RANGE, MAXVALUE,
                 LIST 의 NULL / DEFAULT 파티션, INTERVAL(현재 있는 파티션까지)
-  뷰            식별자/스키마 이름 변환, NVL->coalesce, SYSDATE, FROM DUAL 제거, MINUS->EXCEPT,
-                WITH READ ONLY 제거 후 생성 시도. 의존 순서는 반복 시도로 자동 해결
+  뷰            아래 "SQL 변환" 적용 후 생성 시도. 의존 순서는 반복 시도로 자동 해결
+  SQL 변환      (뷰 / CHECK / 함수기반 인덱스 / default)
+                (+) -> LEFT JOIN, ROWNUM -> LIMIT / row_number(), MINUS, DUAL, WITH READ ONLY
+                NVL, NVL2, DECODE(NULL=NULL 포함), GREATEST/LEAST(NULL 규칙), SYSDATE, SYS_GUID, BITAND
+                TRUNC(날짜[,형식]), ADD_MONTHS/LAST_DAY(월말 규칙), 날짜 +- 숫자, 날짜 - 날짜, TO_DATE, DATE 리터럴, CAST
+                LISTAGG, SUBSTR(음수 위치), INSTR, REPLACE, LENGTHB, LPAD/RPAD, TO_CHAR/TO_NUMBER 1인자
+                || 와 빈 문자열의 NULL 처리, 정수 나눗셈(1/2 = 0.5)
+                결과가 달라질 수 있으면 바꾸지 않고 실패시킴 (예: 컬럼 타입을 모르는 TRUNC, ORDER BY 와 같은 블록의 ROWNUM, 'RR' 형식)
 
 [시도 후 실패하면 수동 (리포트 7번 + r_manual/ 에 원인/가이드/고칠 SQL)]
-  뷰            (+) 조인, CONNECT BY, DECODE, ROWNUM, LISTAGG, TRUNC(날짜), PL/SQL 함수 호출 등
-  CHECK/인덱스/default 식에 오라클 전용 함수 (LENGTHB, SUBSTRB, SYS_GUID ...)
+  뷰            CONNECT BY, PIVOT/UNPIVOT, MODEL, MONTHS_BETWEEN, OR 로 묶인 (+), PL/SQL 함수 호출 등
+  CHECK/인덱스/default 식에 오라클 전용 함수 (SUBSTRB ...)
   파티션 테이블의 PK/UK 에 파티션 키가 없는 경우 (오라클 글로벌 인덱스)
   제약 이름이 다른 테이블 이름과 같은 경우
   NOVALIDATE 였던 UNIQUE 에 중복 데이터
@@ -259,10 +268,10 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   NUMBER(19) 최대값      그대로                     bigint 범위 초과로 중단 (MODIFY_TYPE 필요)
   기원전 날짜            그대로                     서기로 바뀜
   빈 LOB (길이 0)        그대로                     NULL
-  뷰 7개 / 인덱스 6개    1 / 5                      4 / 6     <- ora2pg 가 나음
+  뷰 7개 / 인덱스 6개    1 / 5 (측정 당시)          4 / 6
   PL/SQL, 트리거         변환 안 함                 변환해 줌 <- ora2pg 가 나음
   * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
-  * 뷰는 "만들어졌는지" 만 셈. 결과가 오라클과 같은지는 두 도구 모두 아직 비교 안 함
+  * 뷰는 "만들어졌는지" 만 셈. 이후 pgmig 에 SQL 변환과 viewcheck(결과 비교)를 추가함 -> 실제 오라클 재측정 전
 
 [실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
   데이터: orders 100만 / skew 30만(PK 치우침) / events 25만(복합 PK) / textpk 25만(문자 PK)
@@ -313,6 +322,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       마감 graceful stop (conf/옵션, 진행 중 청크 커밋, 평균 소요시간 기반 청크 건너뛰기, 다음 실행 이어가기),
       SPLIT_COLS (문자 PK 테이블을 시각 컬럼으로 / PK 없는 테이블을 중복·NULL 있는 숫자 컬럼으로),
       sync (PK·시각 범위 밖 신규 행 -> 새 청크, 기존 범위 UPDATE/DELETE -> verify+redo, 소스와 전 컬럼 해시 일치)
+  - test/convert/run_convert.sh : SQL 변환 74개. 변환한 문장을 실행해 오라클 규칙대로의 값과 비교 (C 로케일 DB 포함)
   - test/lint_oracle_queries.py : 오라클로 보내는 쿼리의 컬럼 이름 겹침/별칭 누락 검사 (오라클 없이)
   - test/mock_oracle/run_mock.sh : test/oracle 데이터와 같은 모양의 가짜 오라클 딕셔너리로
       타입 매핑, 파티션 DDL 과 실제 행 라우팅, 뷰 변환/의존 재시도, default/시퀀스/identity,
@@ -320,7 +330,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, NULL 포함 첫 청크)
 
 아직 확인 못 한 것
-  - 뷰의 결과가 오라클과 같은지 (지금은 생성 여부만 확인)
+  - 새 SQL 변환과 viewcheck 의 실제 오라클 실행 (지금은 가짜 딕셔너리 + PostgreSQL 끼리만 확인)
   - 19c 외 버전(11g/12c/21c/23ai), SE2, RAC, AL32UTF8 이 아닌 문자셋, ORA_DICT=all (최소 권한)
   - 이관 중 undo 부족(ORA-01555) 때 동작, 수백 GB 이상, HA 구성에 직접 이관
   - 1회차에서 REF_CODE 청크가 첫 시도에 한 번 실패하고 재시도에 성공한 원인

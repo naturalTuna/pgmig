@@ -19,7 +19,7 @@
 --     FDW 문자셋                 한글/이모지/개행 주소, NVARCHAR2 별명, 한글 테이블·컬럼 이름
 --     SCN 일관성                 BALANCE (잔액 합계 고정) + PROC_TRANSFER(초)
 --     FK 고아 검사 / repair      CATEGORY 자기참조, 복합 FK, 스키마 간 FK (PGMIG_HIST -> PGMIG_OPS)
---     뷰 12개                    그대로 되는 것 7 / 손봐야 하는 것 5
+--     뷰 12개                    자동 변환되는 것 11 / 손봐야 하는 것 1 (PIVOT)
 -- =====================================================================
 SET ECHO OFF
 SET FEEDBACK OFF
@@ -346,7 +346,7 @@ COMMIT;
 GRANT SELECT ON PGMIG_HIST.MEMBER_HIST TO PGMIG_OPS;
 
 -- =====================================================================
-PROMPT == 10. 뷰 (그대로 되는 것 7 / 손봐야 하는 것 5)
+PROMPT == 10. 뷰
 -- =====================================================================
 -- 그대로 생성될 것으로 예상
 CREATE OR REPLACE VIEW V_MEMBER_VIP AS SELECT MEMBER_NO, NAME, NVL(EMAIL, '-') AS EMAIL FROM MEMBER WHERE GRADE = 'VIP';
@@ -362,7 +362,7 @@ CREATE OR REPLACE VIEW V_REGION_WITH AS
 CREATE OR REPLACE VIEW V_HIST AS
   SELECT m.MEMBER_NO, m.NAME, h.CHANGED_AT FROM MEMBER m JOIN PGMIG_HIST.MEMBER_HIST h ON h.MEMBER_NO = m.MEMBER_NO;
 CREATE OR REPLACE VIEW V_DEPT_KR AS SELECT "부서코드", "부서명" FROM "부서코드표" WHERE "사용여부" = 'Y';
--- 수동 수정이 필요할 것으로 예상
+-- 오라클 전용 문법 (V_PIVOT 만 수동)
 CREATE OR REPLACE VIEW V_NVL2 AS SELECT MEMBER_NO, NVL2(EMAIL, 'Y', 'N') AS HAS_EMAIL FROM MEMBER;
 CREATE OR REPLACE VIEW V_NEXT_MONTH AS SELECT MEMBER_NO, ADD_MONTHS(JOIN_DT, 1) AS NM FROM MEMBER;
 CREATE OR REPLACE VIEW V_TODAY AS SELECT TXN_ID, AMT FROM TXN WHERE TXN_AT >= TRUNC(SYSDATE);

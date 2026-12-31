@@ -39,7 +39,7 @@
                        pgmig                 ora2pg
   테이블/파티션/PK/FK   같음                  같음
   인덱스 6개            5 (함수 인덱스 1 실패) 6
-  뷰 7개                1                     4
+  뷰 7개                1                     4        (이후 pgmig 에 SQL 변환 추가. 재측정 전)
   PL/SQL, 트리거        변환 안 함 (목록만)   변환해 줌 (본문 검사를 켠 결과는 아직 확인 안 함)
 
 주의   처음 측정 때 bench/ora2pg.conf.bench 에 USE_LOB_LOCATOR / ENABLE_MICROSECOND 가 빠져 있어서

@@ -51,13 +51,13 @@ WITH checks(grp, item, expected, actual) AS (
   -- 4. 실패해야 하는 DDL (수동 가이드 대상)
   SELECT '4.DDL실패', o, 'failed', coalesce((SELECT string_agg(status, ',') FROM pgmig.ddl WHERE object = o), '없음')
     FROM (VALUES ('pk app.coll_t.dept'), ('pk app.sales_interval.pk_sales_interval'), ('unique app.uq_noval.uq_noval_code'),
-                 ('index app.emp.emp_ename_substrb_ix'), ('check app.chk_fail.ck_name_bytes'), ('default app.def_tab.e'),
+                 ('index app.emp.emp_ename_substrb_ix'),
                  ('fk app.sales_note.fk_note_sale')) v(o)
   UNION ALL
   SELECT '4.DDL실패', '그 외 실패 DDL 개수', '0',
          (SELECT count(*) FROM pgmig.ddl WHERE status = 'failed' AND object NOT IN
            ('pk app.coll_t.dept', 'pk app.sales_interval.pk_sales_interval', 'unique app.uq_noval.uq_noval_code',
-            'index app.emp.emp_ename_substrb_ix', 'check app.chk_fail.ck_name_bytes', 'default app.def_tab.e',
+            'index app.emp.emp_ename_substrb_ix',
             'fk app.sales_note.fk_note_sale'))::text
   UNION ALL
   -- 5. 뷰
@@ -65,8 +65,8 @@ WITH checks(grp, item, expected, actual) AS (
     ('v_emp_simple', 'done'), ('v_emp_dept_ansi', 'done'), ('v_emp_nvl', 'done'), ('v_z_base', 'done'), ('v_a_depends', 'done'),
     ('v_dual', 'done'), ('v_minus', 'done'), ('v_cross_schema', 'done'), ('v_readonly', 'done'), ('v_quoted', 'done'),
     ('v_concat', 'done'),
-    ('v_emp_dept_outer', 'failed'), ('v_emp_tree', 'failed'), ('v_emp_decode', 'failed'), ('v_top10', 'failed'),
-    ('v_listagg', 'failed'), ('v_trunc', 'failed'), ('v_plsql_func', 'failed'), ('v_ext', 'failed'),
+    ('v_emp_dept_outer', 'done'), ('v_emp_decode', 'done'), ('v_top10', 'done'), ('v_listagg', 'done'), ('v_trunc', 'done'),
+    ('v_emp_tree', 'failed'), ('v_plsql_func', 'failed'), ('v_ext', 'failed'),
     ('v_unsupported', 'failed')) x(v, e)
   UNION ALL
   -- 6. 검증

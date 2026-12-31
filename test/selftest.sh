@@ -135,8 +135,9 @@ check "  적재 건수 = 완료 청크 rows 합 (반쪽 적재 없음)" "$(tq "S
       "$(tq "SELECT sum(rows) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE t.src_table = 'orders' AND k.status = 'done'")"
 # 명령 종료는 진행 표시 폴링(1초) + 결과 출력만큼 늦을 수 있음. 청크 자체가 마감 전에 끝났는지는 아래 항목에서 봄
 awk -v e="$END_EPOCH" -v d="$DL_EPOCH" 'BEGIN { exit !(e <= d + 3.0) }' && ok "마감 직후 명령 종료 (+3초 이내)" || bad "마감 초과 종료: end=$END_EPOCH deadline=$DL_EPOCH"
-check "  평균 소요시간 안에 못 끝날 orders 청크는 시작 안 함 (마감 후 끝난 청크 없음)" \
-      "$(tq "SELECT count(*) FROM pgmig.tasks WHERE status = 'done' AND finished > to_timestamp($DL_EPOCH)")" 0
+# orders 만 봄: 완료 청크가 없는 테이블은 예측할 평균이 없어서 마감 직전에도 첫 청크를 시작함 (몇 ms 넘겨 끝날 수 있음)
+check "  평균 소요시간 안에 못 끝날 orders 청크는 시작 안 함 (마감 후 끝난 orders 청크 없음)" \
+      "$(tcnt orders "k.status = 'done' AND k.finished > to_timestamp($DL_EPOCH)")" 0
 OID=$(tq "SELECT id FROM pgmig.tables WHERE src_table = 'orders'")
 [ "$(tq "SELECT count(*) FROM pgmig.tasks WHERE status = 'done' AND table_id > $OID")" -gt 0 ] \
   && ok "남은 시간에 짧은 다른 테이블 청크는 계속 진행" || bad "다른 테이블 청크가 진행되지 않음"
