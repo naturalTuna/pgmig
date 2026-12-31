@@ -163,6 +163,8 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   ora2pg -c $C -t TABLE -o tables.sql -b ora2pg_out                    -> 테이블 / 인덱스 / 제약 / FK 파일이 따로 생김
   ls ora2pg_out/                                                       (파일 이름 확인)
   /usr/bin/time psql -d mig_ora2pg -f ora2pg_out/tables.sql            [schema]
+  ora2pg -c $C -t PARTITION -o partitions.sql -b ora2pg_out            -> 파티션은 TABLE 과 따로 뽑음. 빠뜨리면 BENCH_PART 적재 실패
+  psql -d mig_ora2pg -f ora2pg_out/partitions.sql
   /usr/bin/time ora2pg -c $C -t COPY -j 4 -J 4                         [data]   PG_DSN 으로 바로 적재
   /usr/bin/time psql -d mig_ora2pg -f ora2pg_out/INDEXES_tables.sql    [index]  (실제 생성된 파일 이름으로)
   psql -d mig_ora2pg -f ora2pg_out/CONSTRAINTS_tables.sql

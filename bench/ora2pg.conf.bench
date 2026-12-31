@@ -25,7 +25,8 @@ PG_VERSION      18
 # 직접 적재 (파일로 떨구지 않고 바로 PG 로)
 PG_DSN          dbi:Pg:dbname=mig_ora2pg;host=127.0.0.1;port=5432
 PG_USER         postgres
-PG_PWD          <postgres 비번>
+# 비밀번호가 든 파일 경로를 줘도 됨 (chmod 600)
+PG_PWD          <postgres 비번 또는 비번 파일 경로>
 
 # 병렬 — pgmig JOBS=4 와 맞춤
 # PG 쪽 적재 프로세스 (-j)
@@ -37,10 +38,15 @@ PARALLEL_TABLES 1
 DATA_LIMIT      10000
 
 # 데이터 / 타입
-# 기본값으로 먼저 돌려서 BENCH_LOB ID=0 (5MB BLOB) 결과를 기록
-LONGREADLEN     1048576
-# 0 = 잘리면 에러 (조용히 잘리지 않게)
-LONGTRUNCOK     0
+# 아래 4개는 ora2pg.conf.dist 에 기본으로 켜져 있는 값. 설정 파일에서 빠지면 꺼진 것으로 동작하므로 꼭 둘 것
+#   USE_LOB_LOCATOR 없음    -> 1MB 넘는 LOB 에서 ORA-24345, 그 묶음의 행이 빠짐
+#   ENABLE_MICROSECOND 없음 -> TIMESTAMP 의 초 미만이 전부 0 이 됨
+USE_LOB_LOCATOR    1
+LOB_CHUNK_SIZE     512000
+ENABLE_MICROSECOND 1
+FUNCTION_CHECK     1
+# 기본 변환은 NUMBER(19) -> bigint 라서 9999999999999999999 에서 COPY 가 실패하고 전체가 중단됨
+MODIFY_TYPE        BENCH_NUM:N19:numeric(19)
 PG_INTEGER_TYPE 1
 PG_NUMERIC_TYPE 1
 DEFAULT_NUMERIC numeric

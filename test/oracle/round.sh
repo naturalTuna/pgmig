@@ -80,6 +80,32 @@ SQL
   echo "  테스트 데이터 없음. 디스크 여유 $(free_gb)GB"
 }
 
+# 오래 걸리는 작업을 돌리면서 진행 상황 출력. show_progress <pid> <한 줄을 만드는 함수>
+show_progress() {
+  local pid="$1" fn="$2" line last='' t=0
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 2; t=$((t + 2))
+    line=$("$fn")
+    if [[ -n "$line" && ( "$line" != "$last" || $((t % 30)) == 0 ) ]]; then
+      echo "  [$((t / 60))분 $((t % 60))초] $line"; last="$line"
+    fi
+  done
+  wait "$pid"
+}
+load_line() {   # 몇 번째 단계인지 + 지금까지 들어간 크기
+  local cur total mb
+  total=$(grep -cE '^PROMPT ==' "$WORK/load.sql")
+  cur=$(grep -cE '^== ' "$WORK/load.log")
+  [[ $cur -gt 0 ]] || return 0
+  mb=$(stat -c %s "${DATA_DIR}pgmig_ts01.dbf" 2>/dev/null || echo 0)
+  echo "적재 단계 $cur/$total ($(grep -E '^== ' "$WORK/load.log" | tail -1 | sed 's/^== //')), 데이터 $((mb / 1048576))MB"
+}
+fp_line() {
+  local n; n=$(one "SELECT COUNT(DISTINCT owner || '.' || tab) FROM PGMIG_FP.FP WHERE metric IN ('rows', 'error');")
+  [[ "$n" =~ ^[0-9]+$ ]] || return 0
+  echo "정답지 $n/$FP_WANT 테이블 ($((n * 100 / (FP_WANT > 0 ? FP_WANT : 1)))%)"
+}
+
 round_owners() {   # 지금 들어 있는 회차 -> 지문 대상 스키마
   local r; r=$(one "SELECT MIN(username) FROM dba_users WHERE username IN ('PGMIG_SRC','PGMIG_BENCH','PGMIG_OPS');")
   case "$r" in
@@ -99,13 +125,15 @@ fingerprint() {
   sed "s/^DEFINE FP_OWNERS = .*/DEFINE FP_OWNERS = \"$own\"/" "$HERE/06_bench_fingerprint.sql" > "$WORK/fp.sql"
   rm -f "$WORK/bench_fp_oracle.csv"
   echo "== 정답지 계산 (오라클 안에서 직접)"
-  run_file fp.sql "$WORK/fp.log"
+  FP_WANT=$(num "SELECT COUNT(*) FROM dba_tables WHERE owner IN ($own) AND temporary = 'N' AND nested = 'NO' AND (iot_type IS NULL OR iot_type = 'IOT') AND secondary = 'N' AND table_name NOT LIKE 'BIN\$%';")
+  : > "$WORK/fp.log"
+  run_file fp.sql "$WORK/fp.log" &
+  show_progress $! fp_line
   grep -E '실패|ORA-|SP2-' "$WORK/fp.log" | sed 's/^/  /'
   [[ -s "$WORK/bench_fp_oracle.csv" ]] || die "정답지가 안 만들어짐. $WORK/fp.log 확인"
   sed -i '/^[[:space:]]*$/d' "$WORK/bench_fp_oracle.csv"
   # 표 하나라도 빠진 정답지로 채점하면 안 되므로 여기서 멈춤
-  local want got
-  want=$(num "SELECT COUNT(*) FROM dba_tables WHERE owner IN ($own) AND temporary = 'N' AND nested = 'NO' AND (iot_type IS NULL OR iot_type = 'IOT') AND secondary = 'N' AND table_name NOT LIKE 'BIN\$%';")
+  local want="$FP_WANT" got
   got=$(num "SELECT COUNT(*) FROM PGMIG_FP.FP WHERE metric = 'rows';")
   if [[ "$want" != "$got" ]] || grep -qE '실패:|ORA-[0-9]+|SP2-[0-9]+' "$WORK/fp.log"; then
     echo "  [FAIL] 정답지 테이블: $got (기대 $want)"
@@ -133,9 +161,11 @@ load() {
   one "CREATE TABLESPACE PGMIG_TS DATAFILE '${DATA_DIR}pgmig_ts01.dbf' SIZE 200M AUTOEXTEND ON NEXT 100M MAXSIZE ${max}G;" | sed 's/^/  /'
   [[ $(num "SELECT COUNT(*) FROM dba_tablespaces WHERE tablespace_name = 'PGMIG_TS';") == 1 ]] || die "테이블스페이스 생성 실패"
   sed "s/^DEFINE SCALE = .*/DEFINE SCALE = ${scale:-1}/" "$HERE/$file" > "$WORK/load.sql"
-  echo "== ${n}회차 적재 중 ($file${scale:+, SCALE=$scale}) — 진행 상황: tail -f $WORK/load.log"
+  echo "== ${n}회차 적재 중 ($file${scale:+, SCALE=$scale})"
   t0=$SECONDS
-  run_file load.sql "$WORK/load.log"
+  : > "$WORK/load.log"
+  run_file load.sql "$WORK/load.log" &
+  show_progress $! load_line
   echo "  $((SECONDS - t0))초 걸림"
 
   echo "== 확인"

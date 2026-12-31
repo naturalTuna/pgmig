@@ -27,6 +27,7 @@ test/mock_oracle/               오라클 없이 오라클 플러그인 변환 �
 test/oracle/                    실제 오라클로 하는 테스트 (데이터 생성 스크립트, 시나리오, 결과 확인)
                                 -> test/oracle/README_TEST.txt 부터 읽을 것
 test/oracle/ROUNDS.txt          실제 오라클 테스트 3회차 진행법 (round.sh 로 지우고 넣고 확인)
+bench/RESULT_oracle19c.txt      실제 오라클 19c 실측 결과 (pgmig / ora2pg)
 test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 속도·정확도 비교
                                 (비교용 데이터, 툴과 무관한 지문 채점기) -> bench/ORACLE_BENCH_GUIDE.txt
 
