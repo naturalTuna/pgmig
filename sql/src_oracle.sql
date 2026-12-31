@@ -4,6 +4,9 @@
 -- pgmig 소스 플러그인 : Oracle (oracle_fdw)  v0.2
 --   카탈로그는 foreign table(서브쿼리) 로 읽어서 pgmig.oc_* 로컬 사본을 만든 뒤 정규화
 --   ora_dict = all | dba  (dba 는 SELECT ANY DICTIONARY 권한 필요)
+--   쿼리를 table 옵션으로 줄 때: oracle_fdw 가 SELECT * FROM (쿼리) 로 감싸 컬럼 이름을 읽으므로
+--     이름이 겹치면 ORA-00918, MIN("ID") 처럼 별칭 없는 식이면 이름에 따옴표가 들어가 실패
+--     -> 모든 식에 별칭, 이름은 겹치지 않게 (test/lint_oracle_queries.py 가 검사)
 --   oracle_fdw 는 foreign table 컬럼을 "순서"로 매칭함 -> stage 테이블은 column_id 순서 그대로 만듦
 -- =====================================================================
 
@@ -225,7 +228,7 @@ BEGIN
   IF pgmig.cfg('ora_use_scn', 'off') <> 'on' THEN RETURN NULL; END IF;
   v := pgmig.cfg('ora_scn');
   IF v IS NULL THEN
-    CALL pgmig.ora_ft('ora_scn_q', 'scn numeric', 'SELECT timestamp_to_scn(systimestamp) FROM dual');
+    CALL pgmig.ora_ft('ora_scn_q', 'scn numeric', 'SELECT timestamp_to_scn(systimestamp) AS scn FROM dual');
     SELECT scn::text INTO v FROM pgmig.ora_scn_q;
     INSERT INTO pgmig.config VALUES ('ora_scn', v)
     ON CONFLICT (key) DO UPDATE SET value = excluded.value;
@@ -303,7 +306,7 @@ DECLARE
   e text := pgmig.ora_split_expr(p_table, p_pk, p_kind);
 BEGIN
   SELECT a, b, s.c::bigint INTO lo, hi, cnt
-    FROM pgmig.ora_scalar3(format('SELECT MIN(%s), MAX(%s), COUNT(*) FROM %s WHERE %s', e, e, pgmig.ora_from(p_table),
+    FROM pgmig.ora_scalar3(format('SELECT MIN(%s) AS a, MAX(%s) AS b, COUNT(*) AS c FROM %s WHERE %s', e, e, pgmig.ora_from(p_table),
                                   CASE WHEN p_from IS NULL THEN '1 = 1'
                                        ELSE pgmig.ora_cond(p_table, p_pk, p_from, NULL, p_kind) END)) s;
 END $$;
@@ -314,7 +317,7 @@ DECLARE
   r bigint;
 BEGIN
   SELECT a::bigint INTO r
-    FROM pgmig.ora_scalar3(format('SELECT COUNT(*), 0, 0 FROM %s WHERE %s', pgmig.ora_from(p_table),
+    FROM pgmig.ora_scalar3(format('SELECT COUNT(*) AS a, 0 AS b, 0 AS c FROM %s WHERE %s', pgmig.ora_from(p_table),
                                   CASE WHEN p_pk IS NULL THEN '1 = 1'
                                        ELSE pgmig.ora_cond(p_table, p_pk, p_lo, p_hi, p_kind) END));
   RETURN r;
@@ -394,7 +397,7 @@ BEGIN
     'data_precision numeric, data_scale numeric, nullable text, virtual_column text, data_default text',
     $o$SELECT c.owner, c.table_name, c.column_name, c.column_id,
               CASE WHEN c.data_type_owner IS NULL THEN c.data_type
-                   ELSE c.data_type_owner || '.' || c.data_type END,
+                   ELSE c.data_type_owner || '.' || c.data_type END AS data_type,
               c.char_length, c.data_precision, c.data_scale, c.nullable, c.virtual_column, c.data_default
          FROM @D@_tab_cols c
         WHERE c.owner IN (@S@) AND c.hidden_column = 'NO' AND c.column_id IS NOT NULL$o$);
@@ -413,7 +416,8 @@ BEGIN
     'owner text, table_name text, constraint_name text, status text, validated text, "deferrable" text, deferred text, '
     'delete_rule text, column_name text, position numeric, r_owner text, r_table text, r_column text',
     $o$SELECT con.owner, con.table_name, con.constraint_name, con.status, con.validated, con.deferrable, con.deferred,
-              con.delete_rule, col.column_name, col.position, r_col.owner, r_col.table_name, r_col.column_name
+              con.delete_rule, col.column_name, col.position,
+              r_col.owner AS r_owner, r_col.table_name AS r_table, r_col.column_name AS r_column
          FROM @D@_constraints con
          JOIN @D@_cons_columns col
            ON con.owner = col.owner AND con.table_name = col.table_name AND con.constraint_name = col.constraint_name
@@ -482,15 +486,15 @@ BEGIN
 
   CALL pgmig.ora_ft('ora_part_tables',
     'owner text, table_name text, partitioning_type text, subpartitioning_type text, interval text',
-    $o$SELECT owner, table_name, partitioning_type, subpartitioning_type, interval
-         FROM @D@_part_tables WHERE owner IN (@S@)$o$);
+    $o$SELECT p.owner, p.table_name, p.partitioning_type, p.subpartitioning_type, p.interval
+         FROM @D@_part_tables p WHERE owner IN (@S@)$o$);
 
   CALL pgmig.ora_ft('ora_part_keys',
     'owner text, name text, lvl text, column_name text, column_position numeric',
-    $o$SELECT owner, name, 'P', column_name, column_position FROM @D@_part_key_columns
+    $o$SELECT owner, name, 'P' AS lvl, column_name, column_position FROM @D@_part_key_columns
         WHERE owner IN (@S@) AND TRIM(object_type) = 'TABLE'
        UNION ALL
-       SELECT owner, name, 'S', column_name, column_position FROM @D@_subpart_key_columns
+       SELECT owner, name, 'S' AS lvl, column_name, column_position FROM @D@_subpart_key_columns
         WHERE owner IN (@S@) AND TRIM(object_type) = 'TABLE'$o$);
 
   CALL pgmig.ora_ft('ora_partitions',

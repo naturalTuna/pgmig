@@ -280,6 +280,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       마감 graceful stop (conf/옵션, 진행 중 청크 커밋, 평균 소요시간 기반 청크 건너뛰기, 다음 실행 이어가기),
       SPLIT_COLS (문자 PK 테이블을 시각 컬럼으로 / PK 없는 테이블을 중복·NULL 있는 숫자 컬럼으로),
       sync (PK·시각 범위 밖 신규 행 -> 새 청크, 기존 범위 UPDATE/DELETE -> verify+redo, 소스와 전 컬럼 해시 일치)
+  - test/lint_oracle_queries.py : 오라클로 보내는 쿼리의 컬럼 이름 겹침/별칭 누락 검사 (오라클 없이)
   - test/mock_oracle/run_mock.sh : test/oracle 데이터와 같은 모양의 가짜 오라클 딕셔너리로
       타입 매핑, 파티션 DDL 과 실제 행 라우팅, 뷰 변환/의존 재시도, default/시퀀스/identity,
       실패 DDL 가이드, 수동 작업 폴더, resolved / 수동 생성 뷰 감지,
