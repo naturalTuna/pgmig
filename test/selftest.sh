@@ -85,8 +85,40 @@ PROGRESS_SEC=60
 SPLIT_COLS='app.logs:created,app.meas:grp'
 CONF
 export PGMIG_CONF="$WORK/pgmig.conf"
+export PGMIG_LANG=ko      # 아래에서 화면 문구를 확인하므로 고정
 M="$BASE/pgmig.sh"
 cd "$WORK"
+
+echo "== 0. 접속 실패 / 언어 / 로그 =="
+has() { if grep -qE -- "$2" "$3"; then ok "$1"; else bad "$1"; cat "$3"; fi; }      # $1=이름 $2=패턴 $3=파일
+hasnt() { if grep -qE -- "$2" "$3"; then bad "$1"; grep -E -- "$2" "$3" | head -5; else ok "$1"; fi; }
+korean() { LC_ALL=C grep -qP '[\xEA-\xED][\x80-\xBF]{2}' "$1" && echo yes || echo no; }            # 로케일과 상관없이 한글이 있는지
+sed -e '/^PGDATABASE/d' "$PGMIG_CONF" >"$WORK/dead.conf"
+printf 'PGHOST=127.0.0.1\nPGPORT=1\nPGPASSWORD=secret-pw\nPGDATABASE=x\nSRC_PASSWORD=secret-src\nLOG_DIR=%s/deadlog\n' "$WORK" >>"$WORK/dead.conf"
+for c in install status cleanup; do
+  rc=0; PGMIG_CONF="$WORK/dead.conf" bash "$M" $c >"$WORK/dead.out" 2>&1 || rc=$?
+  check "$c: 접속 실패 종료 코드" "$rc" 1
+  has "$c: 접속 실패로 안내" "접속 실패.*PGMIG-1001" "$WORK/dead.out"
+  hasnt "$c: 미설치로 잘못 안내하지 않음" "설치되어 있지|미설치" "$WORK/dead.out"
+done
+DL=$(ls "$WORK"/deadlog/pgmig_*.log)
+has "로그: 오류 번호 + 영어" "ERROR PGMIG-1001 cannot connect" "$DL"
+has "로그: psql 오류 원문" "ERROR PGMIG-9001 psql: error" "$DL"
+has "로그: 종료 기록" "end command=install result=failed rc=1" "$DL"
+hasnt "로그: 비밀번호 없음" "secret-" "$DL"
+check "로그에 한글" "$(korean "$DL")" no
+check "로그 권한" "$(stat -c '%a %a' "$WORK/deadlog" "$DL" | tr '\n' ' ')" "700 700 600 600 "
+env -u PGMIG_LANG -u LC_ALL -u LC_CTYPE LANG=C bash "$M" --help >"$WORK/h_en.txt"
+check "LANG=C 도움말에 한글" "$(korean "$WORK/h_en.txt")" no
+env -u PGMIG_LANG -u LC_ALL -u LC_CTYPE LANG=ko_KR.UTF-8 bash "$M" help >"$WORK/h_ko.txt"
+check "UTF-8 도움말에 한글" "$(korean "$WORK/h_ko.txt")" yes
+check "두 언어 도움말의 명령 수" "$(grep -cE '^  [a-z]+ .*  ' "$WORK/h_en.txt")" "$(grep -cE '^  [a-z]+ .*  ' "$WORK/h_ko.txt")"
+PGMIG_CONF="$WORK/dead.conf" bash "$M" status --lang en --no-log >"$WORK/en.out" 2>&1 || true
+check "--lang en 오류에 한글" "$(korean "$WORK/en.out")" no
+n=$(wc -l <"$DL"); check "--no-log 는 기록 안 함" "$(PGMIG_CONF="$WORK/dead.conf" bash "$M" status --no-log >/dev/null 2>&1; wc -l <"$DL")" "$n"
+sed 's#^LOG_DIR=.*#LOG_DIR=/proc/nope#' "$WORK/dead.conf" >"$WORK/dead2.conf"
+PGMIG_CONF="$WORK/dead2.conf" bash "$M" status >"$WORK/nolog.out" 2>&1 || rc=$?
+has "로그를 못 만들어도 계속 진행" "PGMIG-1001" "$WORK/nolog.out"
 
 echo "== install / analyze =="
 "$M" install
@@ -259,6 +291,25 @@ check "전 컬럼 해시 = 소스 (orders/logs/meas)" \
 check "문자 PK 테이블 해시 = 소스 (textpk/chrpk)" "$(tq "$H app_new.textpk x")/$(tq "$H app_new.chrpk x")" "$(sq "$H app.textpk x")/$(sq "$H app.chrpk x")"
 rc=0; "$M" sync >"$WORK/sync2.log" 2>&1 || rc=$?
 check "변경 없을 때 sync 재실행: 새 청크/재적재 없음" "$rc/$(grep -c '재이관 (해당' "$WORK/sync2.log" || true)" "0/0"
+
+echo "== 실행 로그 =="
+L=$(ls "$WORK"/pgmig_log/pgmig_*.log)
+check "전체 흐름 로그에 한글" "$(korean "$L")" no
+has "로그: 단계 결과" "INFO +chunks [0-9]+/[0-9]+ done, 0 failed" "$L"
+has "로그: 불일치 청크 상세" "ERROR +task [0-9]+ app_new\.[a-z]+: load=done verify=mismatch source=[0-9]+ target=[0-9]+" "$L"
+has "로그: 마감 종료" "result=deadline rc=3" "$L"
+"$M" verify full >/dev/null 2>&1 & p=$!
+sleep 0.5; kill -TERM $p; rc=0; wait $p 2>/dev/null || rc=$?
+check "중단하면 성공으로 기록하지 않음" "$([ $rc -ne 0 ] && echo 실패)/$(tail -1 "$L" | grep -o 'result=[a-z]*')" "실패/result=interrupted"
+sleep 2; "$M" verify full >/dev/null
+# 정리되지 않은 상태의 오류: pgmig 안에서 낸 오류(번호), 데이터 값이 섞인 SQL 오류(가림)
+"$M" analyze >/dev/null 2>"$WORK/an.out" || true
+has "DB 안에서 낸 오류도 한국어 + 번호" "이미 schema/data 단계가 진행됨" "$WORK/an.out"
+has "  로그에는 영어" "ERROR PGMIG-3020 schema/data already started" "$L"
+"$M" analyze --lang en >/dev/null 2>"$WORK/an.out" || true
+check "  --lang en 이면 한글" "$(korean "$WORK/an.out")" no
+printf 'ERROR:  invalid input syntax for type integer: "customer-secret"\nDETAIL:  Key (id)=(999) exists.\n' >"$WORK/v.txt"
+check "로그용 값 가림" "$(bash -c "$(sed -n '/^mask()/p' "$M"); mask" <"$WORK/v.txt" | head -1)" 'ERROR:  invalid input syntax for type integer: "***"'
 
 echo "== report / cleanup =="
 "$M" report "$WORK/report.txt"

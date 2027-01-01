@@ -1248,10 +1248,10 @@ DECLARE
 BEGIN
   SELECT string_agg(quote_literal(btrim(s)), ',') INTO v
     FROM unnest(string_to_array(pgmig.cfg('schemas', ''), ',')) s WHERE btrim(s) <> '';
-  IF v IS NULL THEN RAISE EXCEPTION 'SRC_SCHEMAS 가 비어 있음'; END IF;
+  IF v IS NULL THEN PERFORM pgmig.fail(2004, 'SRC_SCHEMAS 가 비어 있음', 'SRC_SCHEMAS is empty'); END IF;
   IF EXISTS (SELECT FROM unnest(string_to_array(pgmig.cfg('schemas', ''), ',')) s
               WHERE btrim(s) <> '' AND btrim(s) !~ '^[A-Za-z0-9_$#]+$') THEN
-    RAISE EXCEPTION 'SRC_SCHEMAS 에 허용되지 않는 문자가 있음: %', pgmig.cfg('schemas');
+    PERFORM pgmig.fail(2004, format('SRC_SCHEMAS 에 허용되지 않는 문자가 있음: %s', pgmig.cfg('schemas')), format('SRC_SCHEMAS contains characters that are not allowed: %s', pgmig.cfg('schemas')));
   END IF;
   RETURN v;
 END $$;
@@ -1260,7 +1260,7 @@ CREATE PROCEDURE pgmig.ora_ft(p_name text, p_cols text, p_query text, p_max_long
 DECLARE
   d text := lower(pgmig.cfg('ora_dict', 'all'));
 BEGIN
-  IF d NOT IN ('all', 'dba') THEN RAISE EXCEPTION 'ORA_DICT 는 all 또는 dba'; END IF;
+  IF d NOT IN ('all', 'dba') THEN PERFORM pgmig.fail(2004, 'ORA_DICT 는 all 또는 dba', 'ORA_DICT must be all or dba'); END IF;
   EXECUTE format('DROP FOREIGN TABLE IF EXISTS pgmig.%I', p_name);
   EXECUTE format('CREATE FOREIGN TABLE pgmig.%I (%s) SERVER pgmig_src OPTIONS (table %L, max_long %L, readonly ''true'')',
                  p_name, p_cols,
@@ -1291,7 +1291,7 @@ BEGIN
     INSERT INTO pgmig.config VALUES ('ora_scn', v)
     ON CONFLICT (key) DO UPDATE SET value = excluded.value;
   END IF;
-  IF v !~ '^\d+$' THEN RAISE EXCEPTION 'SCN 값이 이상함: %', v; END IF;
+  IF v !~ '^\d+$' THEN PERFORM pgmig.fail(2004, format('SCN 값이 이상함: %s', v), format('invalid SCN: %s', v)); END IF;
   RETURN v;
 END $$;
 
@@ -1758,7 +1758,7 @@ DECLARE
   v_part_on boolean := pgmig.cfg('ora_partitions', 'on') = 'on';
 BEGIN
   IF NOT EXISTS (SELECT FROM pgmig.oc_tables) THEN
-    RAISE EXCEPTION '소스에서 테이블을 하나도 못 읽음 (SRC_SCHEMAS 대문자 확인, 접속 유저의 SELECT 권한 확인)';
+    PERFORM pgmig.fail(3023, '소스에서 테이블을 하나도 못 읽음 (SRC_SCHEMAS 대문자 확인, 접속 유저의 SELECT 권한 확인)', 'no table found in the source (check that SRC_SCHEMAS is uppercase and the user has SELECT privilege)');
   END IF;
 
   DROP TABLE IF EXISTS pgmig.oc_coltypes;

@@ -4,6 +4,7 @@
 # fdw/ 스크립트 점검 (Oracle 파일 없이). 가짜 Instant Client 와 가짜 oracle_fdw 로 받기 -> 빌드 -> 로드 -> 제거
 #   PG_CONFIG=<pg_config> bash test/fdw/run_fdw.sh     (PG 에 접속되면 실제로 LOAD 까지 확인. 실제 PG 폴더는 안 건드림)
 set -uo pipefail
+export PGMIG_LANG=ko      # 화면 문구를 확인하므로 고정
 BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REAL=$(command -v "${PG_CONFIG:-pg_config}") || { echo "PG_CONFIG 필요"; exit 1; }
 W=$(mktemp -d); chmod 755 "$W"; trap 'rm -rf "$W"' EXIT

@@ -106,6 +106,20 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
   - viewcheck 는 양쪽 데이터가 같을 때만 의미가 있음 (소스를 멈춘 상태에서. SYSDATE 를 쓰는 뷰는 다를 수 있음)
 
 
+3-1. 로그 / 화면 언어 / 오류 번호
+---------------------------------------------------------------------
+  로그      실행한 위치의 pgmig_log/pgmig_YYYYMMDD.log 에 이어서 기록. 위치는 conf 의 LOG_DIR, 끄려면 --no-log
+            서버 언어와 상관없이 보이도록 항상 영어. cleanup 해도 남음
+            시작·종료(종료 코드, 걸린 시간), 단계별 결과, 실패한 청크 / DDL / 뷰, SQL 오류 원문
+            비밀번호와 데이터 값은 남기지 않음 (SQL 오류의 DETAIL 은 빼고, 따옴표 안의 값은 *** 로 가림)
+            SQL 오류 원문은 DB 의 lc_messages 언어를 따름
+  언어      로케일이 UTF-8 이면 한국어, 아니면 영어. --lang ko|en 또는 PGMIG_LANG 으로 지정 (fdw/ 스크립트는 PGMIG_LANG 만)
+            리포트와 수동 작업 가이드는 한국어만 있음
+  오류 번호 PGMIG-1xxx 접속·설치 환경 / 2xxx 설정·옵션 / 3xxx 이관 / 4xxx 검증 / 5xxx DDL·뷰 / 9001 SQL 오류 원문
+
+  예)  2027-01-02 01:44:04 [2067] ERROR PGMIG-4001 2 chunks mismatched or not verified.  show rows: diff <task>   reload: repair
+
+
 4. 정합성을 어떻게 보장하나
 ---------------------------------------------------------------------
 (1) 청크 = 이관/검증/재이관의 단위
@@ -361,7 +375,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
     (TIMESTAMP(9) 반올림과 0x00 제거 외. 11g XE 에 없는 파티션 등은 빠짐)
 
 오라클 없이 돌리는 자동 테스트 (PR 마다 PG 15 ~ 19 에서 전부 실행: .github/workflows/test.yml)
-  - test/selftest.sh (postgres_fdw) 74개 항목 통과. 정렬이 바이트 순서와 다른 DB(ICU ko)에서도 한 번 더
+  - test/selftest.sh (postgres_fdw) 104개 항목 통과. 정렬이 바이트 순서와 다른 DB(ICU ko)에서도 한 번 더
       install ~ cleanup 전체 흐름, 병렬 청크 이관, count/full 검증, 누락·변조·초과 탐지,
       diff, repair, 중단된 청크 재시도, cleanup 게이트,
       PK 치우침 분위수 분할(최대 청크 29000 -> 10000행), 복합 PK 선두 컬럼 분할,

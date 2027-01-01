@@ -20,6 +20,14 @@ CREATE SCHEMA pgmig_stage;
 
 CREATE TABLE pgmig.config (key text PRIMARY KEY, value text);
 
+-- 오류 내기. 화면 문구는 pgmig.sh 가 정한 언어(pgmig.lang)로, DETAIL 에는 항상 번호 + 영어 (pgmig.sh 가 로그에 남김)
+CREATE FUNCTION pgmig.fail(p_code int, p_ko text, p_en text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION USING MESSAGE = CASE WHEN current_setting('pgmig.lang', true) = 'en' THEN p_en ELSE p_ko END,
+                        DETAIL = format('PGMIG-%s %s', p_code, p_en);
+END $$;
+
 CREATE FUNCTION pgmig.cfg(k text, dflt text DEFAULT NULL) RETURNS text
 LANGUAGE sql STABLE AS
 $$ SELECT coalesce((SELECT nullif(value, '') FROM pgmig.config WHERE key = k), dflt) $$;
@@ -302,7 +310,7 @@ DECLARE
 BEGIN
   IF EXISTS (SELECT FROM pgmig.ddl WHERE status <> 'pending')
      OR EXISTS (SELECT FROM pgmig.tasks WHERE status <> 'pending') THEN
-    RAISE EXCEPTION '이미 schema/data 단계가 진행됨. analyze 를 다시 하려면 cleanup --force 후 재설치';
+    PERFORM pgmig.fail(3020, '이미 schema/data 단계가 진행됨. analyze 를 다시 하려면 cleanup --force 후 재설치', 'schema/data already started. To analyze again: cleanup --force and install again');
   END IF;
   TRUNCATE pgmig.tables, pgmig.partitions, pgmig.columns, pgmig.constraints, pgmig.indexes,
            pgmig.sequences, pgmig.comments, pgmig.views, pgmig.helpers, pgmig.issues, pgmig.ddl, pgmig.tasks, pgmig.plsql, pgmig.tbounds RESTART IDENTITY;
@@ -829,7 +837,7 @@ DECLARE
   i        int;
 BEGIN
   IF v_split NOT IN ('quantile', 'uniform') THEN
-    RAISE EXCEPTION 'CHUNK_SPLIT 는 quantile 또는 uniform (현재: %)', v_split;
+    PERFORM pgmig.fail(2020, format('CHUNK_SPLIT 는 quantile 또는 uniform (현재: %s)', v_split), format('CHUNK_SPLIT must be quantile or uniform (now: %s)', v_split));
   END IF;
   FOR r IN
     SELECT t.id, t.est_rows, t.src_schema, t.src_table,
@@ -1143,7 +1151,7 @@ DECLARE
   v_det  text;
 BEGIN
   IF p_mode NOT IN ('count', 'full') THEN
-    RAISE EXCEPTION '검증 모드는 count 또는 full';
+    PERFORM pgmig.fail(2006, '검증 모드는 count 또는 full', 'verify mode must be count or full');
   END IF;
   LOOP
     UPDATE pgmig.tasks SET v_status = 'running', pid = pg_backend_pid()
@@ -1230,10 +1238,10 @@ DECLARE
   v_cond text;
 BEGIN
   SELECT * INTO t FROM pgmig.tasks WHERE id = p_task;
-  IF NOT FOUND THEN RAISE EXCEPTION '태스크 % 없음', p_task; END IF;
+  IF NOT FOUND THEN PERFORM pgmig.fail(3021, format('태스크 %s 없음', p_task), format('no such task: %s', p_task)); END IF;
   SELECT pgmig.qcols(c.cols) INTO v_pk
     FROM pgmig.constraints c WHERE c.table_id = t.table_id AND c.ctype = 'p' LIMIT 1;
-  IF v_pk IS NULL THEN RAISE EXCEPTION 'PK 없는 테이블은 행 단위 비교 불가'; END IF;
+  IF v_pk IS NULL THEN PERFORM pgmig.fail(3022, 'PK 없는 테이블은 행 단위 비교 불가', 'rows of a table without a primary key cannot be compared'); END IF;
   v_cols := pgmig.cols(t.table_id);
   v_cond := pgmig.cond(t.pk_col, t.lo, t.hi, t.split_kind);
   RETURN QUERY EXECUTE format($q$

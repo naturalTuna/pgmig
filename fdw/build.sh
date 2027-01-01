@@ -10,40 +10,45 @@
 # =====================================================================
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-die() { echo "ERROR: $*" >&2; exit 1; }
-usage() { echo "사용법: bash $(basename "$0") [--pg-config 경로/pg_config]   (기본: PATH 의 pg_config)"; }
+# 화면 언어: 로케일이 UTF-8 이면 한국어, 아니면 영어. PGMIG_LANG=ko|en 으로 지정
+UI=${PGMIG_LANG:-}; l=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+case "$UI" in ko|en) ;; *) case "${l,,}" in *.utf-8*|*.utf8*) UI=ko ;; *) UI=en ;; esac ;; esac
+t() { if [ "$UI" = ko ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+die() { echo "ERROR: $(t "$1" "$2")" >&2; exit 1; }
+usage() { t "사용법: bash $(basename "$0") [--pg-config 경로/pg_config]   (기본: PATH 의 pg_config)" \
+            "Usage: bash $(basename "$0") [--pg-config path/pg_config]   (default: pg_config in PATH)"; echo; }
 
 PGC=pg_config
 while [ $# -gt 0 ]; do
   case "$1" in
-    --pg-config) [ $# -ge 2 ] || die "--pg-config 값 필요"; PGC=$2; shift 2 ;;
+    --pg-config) [ $# -ge 2 ] || die "--pg-config 값 필요" "--pg-config needs a value"; PGC=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 1 ;;
   esac
 done
 
 # ---- 확인 (여기까지는 아무것도 바꾸지 않음) ----
-[ -f "$HERE/SHA256SUMS" ] && [ -f "$HERE/bundle.conf" ] || die "download.sh 가 만든 폴더 안에서 실행할 것 (SHA256SUMS 없음)"
-( cd "$HERE" && sha256sum --quiet -c SHA256SUMS ) || die "파일이 깨졌거나 바뀜 -> 다시 옮길 것"
+[ -f "$HERE/SHA256SUMS" ] && [ -f "$HERE/bundle.conf" ] || die "download.sh 가 만든 폴더 안에서 실행할 것 (SHA256SUMS 없음)" "run this inside the folder created by download.sh (SHA256SUMS not found)"
+( cd "$HERE" && sha256sum --quiet -c SHA256SUMS ) || die "파일이 깨졌거나 바뀜 -> 다시 옮길 것" "files are damaged or changed -> copy the folder again"
 # shellcheck source=/dev/null
 source "$HERE/bundle.conf"
-[ "$(uname -m)" = x86_64 ] || die "x86_64 전용 (현재 $(uname -m))"
+[ "$(uname -m)" = x86_64 ] || die "x86_64 전용 (현재 $(uname -m))" "x86_64 only (this is $(uname -m))"
 miss=""
 for c in gcc make unzip tar ldd; do command -v $c >/dev/null || miss="$miss $c"; done
-[ -z "$miss" ] || die "필요한 명령 없음:$miss"
-PGC=$(command -v "$PGC") || die "pg_config 를 찾지 못함 -> --pg-config <PG설치경로>/bin/pg_config"
+[ -z "$miss" ] || die "필요한 명령 없음:$miss" "missing commands:$miss"
+PGC=$(command -v "$PGC") || die "pg_config 를 찾지 못함 -> --pg-config <PG설치경로>/bin/pg_config" "pg_config not found -> --pg-config <PG path>/bin/pg_config"
 glibc=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
 [ "$(printf '%s\n' "$IC_GLIBC" "$glibc" | sort -V | head -1)" = "$IC_GLIBC" ] \
-  || die "Instant Client $IC_VER 는 glibc $IC_GLIBC 이상 필요 (현재 $glibc) -> download.sh --client 19"
-[ -f "$("$PGC" --pgxs)" ] || die "PGXS 없음: $("$PGC" --pgxs) (postgresql-devel 필요)"
-[ -f "$("$PGC" --includedir-server)/postgres.h" ] || die "PG 서버 헤더 없음: $("$PGC" --includedir-server)"
+  || die "Instant Client $IC_VER 는 glibc $IC_GLIBC 이상 필요 (현재 $glibc) -> download.sh --client 19" "Instant Client $IC_VER needs glibc $IC_GLIBC or later (this is $glibc) -> download.sh --client 19"
+[ -f "$("$PGC" --pgxs)" ] || die "PGXS 없음: $("$PGC" --pgxs) (postgresql-devel 필요)" "PGXS not found: $("$PGC" --pgxs) (postgresql-devel is needed)"
+[ -f "$("$PGC" --includedir-server)/postgres.h" ] || die "PG 서버 헤더 없음: $("$PGC" --includedir-server)" "PostgreSQL server headers not found: $("$PGC" --includedir-server)"
 
 LIB=$("$PGC" --pkglibdir); EXT="$("$PGC" --sharedir)/extension"
 IC="$LIB/pgmig_instantclient"
-[ ! -e "$IC" ] || die "이미 설치됨: $IC (다시 하려면 remove.sh 먼저)"
+[ ! -e "$IC" ] || die "이미 설치됨: $IC (다시 하려면 remove.sh 먼저)" "already installed: $IC (to reinstall, run remove.sh first)"
 [ ! -e "$LIB/oracle_fdw.so" ] && [ ! -e "$EXT/oracle_fdw.control" ] \
-  || die "oracle_fdw 가 이미 있음 (이 스크립트가 설치한 게 아님) -> 그대로 쓰면 되고, 덮어쓰지 않음"
-for d in "$LIB" "$EXT"; do [ -w "$d" ] || die "쓰기 권한 없음: $d (PG 설치 계정 또는 root 로 실행)"; done
+  || die "oracle_fdw 가 이미 있음 (이 스크립트가 설치한 게 아님) -> 그대로 쓰면 되고, 덮어쓰지 않음" "oracle_fdw already exists (not installed by this script) -> use it as is, it is not overwritten"
+for d in "$LIB" "$EXT"; do [ -w "$d" ] || die "쓰기 권한 없음: $d (PG 설치 계정 또는 root 로 실행)" "no write permission: $d (run as the PostgreSQL owner or root)"; done
 
 echo "PG        : $("$PGC" --version)  ($LIB)"
 echo "oracle_fdw: $FDW_VER / Instant Client $IC_VER"
@@ -61,14 +66,14 @@ mkdir "$TMP/ic" "$TMP/src"
 unzip -q -o "$HERE/files/$BASIC_FILE" -d "$TMP/ic"
 unzip -q -o "$HERE/files/$SDK_FILE" -d "$TMP/ic"
 OH=$(find "$TMP/ic" -mindepth 1 -maxdepth 1 -type d -name 'instantclient_*')
-[ -d "$OH" ] || die "zip 안에 instantclient_* 폴더가 없음"
+[ -d "$OH" ] || die "zip 안에 instantclient_* 폴더가 없음" "no instantclient_* folder in the zip"
 [ -e "$OH/libclntsh.so" ] || ln -s "$(cd "$OH" && ls libclntsh.so.* | sort -V | tail -1)" "$OH/libclntsh.so"
 tar -xzf "$HERE/files/$FDW_FILE" -C "$TMP/src" --strip-components=1
 
-echo "빌드 중"
+echo "$(t "빌드 중" "building")"
 # RUNPATH 는 라이브러리의 라이브러리까지는 안 찾아줌 -> --disable-new-dtags 로 RPATH 사용
 make -C "$TMP/src" PG_CONFIG="$PGC" ORACLE_HOME="$OH" rpath= PG_LDFLAGS="-Wl,--disable-new-dtags,-rpath,$IC" >"$TMP/make.log" 2>&1 \
-  || { tail -30 "$TMP/make.log" >&2; die "빌드 실패 (위 로그)"; }
+  || { tail -30 "$TMP/make.log" >&2; die "빌드 실패 (위 로그)" "build failed (see the log above)"; }
 
 # ---- 설치 ----
 rm -rf "$OH/sdk"
@@ -81,12 +86,14 @@ if [ "$(id -u)" = 0 ]; then chown -R --reference="$LIB" "$IC" "$LIB/oracle_fdw.s
 lost=$(env -u LD_LIBRARY_PATH ldd "$LIB/oracle_fdw.so" | grep "not found" || true)
 if [ -n "$lost" ]; then
   echo "$lost" >&2
-  die "라이브러리 없음 (libaio.so.1 -> libaio, libnsl.so.1 -> libnsl 패키지 설치 후 다시 실행). 설치한 파일은 되돌림"
+  die "라이브러리 없음 (libaio.so.1 -> libaio, libnsl.so.1 -> libnsl 패키지 설치 후 다시 실행). 설치한 파일은 되돌림" "missing libraries (install libaio for libaio.so.1, libnsl for libnsl.so.1, then run again). Installed files were removed"
 fi
 { echo "$LIB/oracle_fdw.so"; ls "$EXT"/oracle_fdw.control "$EXT"/oracle_fdw--*.sql; } >"$IC/PGMIG_FILES"
 DONE=yes
-cat <<EOF
-설치 완료 (PG 재시작 필요 없음)
+t "설치 완료 (PG 재시작 필요 없음)
 다음: pgmig.sh install   (DB 안에 확장을 만드는 건 pgmig 가 함)
-제거: pgmig.sh cleanup 한 뒤   bash remove.sh --pg-config $PGC
-EOF
+제거: pgmig.sh cleanup 한 뒤   bash remove.sh --pg-config $PGC" \
+  "Installed (no PostgreSQL restart needed)
+Next: pgmig.sh install   (pgmig creates the extension in the database)
+Remove: pgmig.sh cleanup, then   bash remove.sh --pg-config $PGC"
+echo
