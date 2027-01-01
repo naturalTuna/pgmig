@@ -1,0 +1,82 @@
+다른 이관 도구와 비교
+=====================================================================
+  2027-01-02 에 각 도구의 공식 문서를 보고 정리. "실측" 이라고 적은 것만 직접 돌려 본 것
+  다른 도구는 계속 바뀌므로 고르기 전에 최신 문서를 확인할 것
+
+1. 무엇을 쓸까
+---------------------------------------------------------------------
+  테이블 / 데이터가 중심이고 값까지 맞는지 증명해야 함          pgmig
+  PL/SQL (패키지, 프로시저, 트리거) 이 많음                     ora2pg, 데이터는 pgmig 로 옮기는 조합도 가능
+  멈추는 시간이 거의 없어야 함                                  ora_migrator 의 복제, AWS DMS 등 CDC 도구
+  소스가 MySQL / SQL Server                                     pgloader, ora2pg
+  AWS 로 옮김                                                   AWS SCT + DMS
+  이관 비용을 먼저 산정해야 함                                  ora2pg (SHOW_REPORT --estimate_cost)
+
+
+2. 기능 비교
+---------------------------------------------------------------------
+                      pgmig              ora2pg             ora_migrator       pgloader           AWS SCT + DMS
+  소스                Oracle             Oracle, MySQL,     Oracle             MySQL, SQL Server, 여러 DB
+                                         SQL Server                            PostgreSQL 등
+  실행에 필요한 것    bash, psql,        Perl, DBD::Oracle, oracle_fdw,        Java 21 (v4)       AWS
+                      oracle_fdw         Instant Client     db_migrator 확장
+  테이블 / 인덱스     O                  O                  O                  O                  O
+  뷰                  O (변환 후         O                  △ (표준 SQL 이    -                  O
+                      결과까지 비교)                        아니면 직접 수정)
+  PL/SQL 변환         - (원본만 추출)    O (검토 필요)      - (원본을 가져옴)  -                  O (일부)
+  값 비교             전 행 해시         TEST_DATA          -                  -                  행 단위 검증
+                      (기본)             (기본 1만 행,
+                                         0 이면 전체)
+  틀린 부분만         O (청크)           -                  -                  -                  -
+  다시 옮기기
+  같은 시점 읽기      O (ORA_USE_SCN)    O (기본)           O (SERIALIZABLE)   -                  -
+  변경분 반영         O (sync, 청크      △ (--cdc_ready     O (트리거 방식     -                  O (CDC)
+                      단위)              로 SCN 기록)       복제)
+  마감 시각 지정      O                  -                  -                  -                  -
+  흔적 제거           O (cleanup)        -                  O                  -                  -
+
+  O 있음 / △ 일부 / - 없거나 문서에서 확인하지 못함
+
+
+3. pgmig 가 못하는 것
+---------------------------------------------------------------------
+  - PL/SQL 을 PL/pgSQL 로 바꾸는 것. 원본과 난이도, 대체 방법만 알려 줌
+  - 행 단위 실시간 복제. sync 는 바뀐 청크를 통째로 다시 옮김
+  - 권한, 시노님, MVIEW, DB Link, Job 이관. 목록만 알려 줌
+  - Oracle 외의 소스
+
+
+4. 실측
+---------------------------------------------------------------------
+[실측 1] ora2pg 25.0 과 Oracle 19.3 -> PostgreSQL 18.7 (서로 다른 서버, 14테이블 3,167만 행, 병렬 4, 각 1회)
+  상세/조건/안 재본 것: bench/RESULT_oracle19c.txt   재현: bench/ORACLE_BENCH_GUIDE.txt
+
+                         pgmig                      ora2pg (기본 방식)
+  데이터 적재            53초                       약 447초 (테이블별 시간 합)
+  제약 + 인덱스          19초                       21초
+  전 행 값 검증          51초                       안 재봄
+  NUMBER(12,2)           numeric(12,2)              double precision (PG_NUMERIC_TYPE 기본값)
+  NUMBER(19) 최대값      그대로                     bigint 범위 초과로 중단 (MODIFY_TYPE 필요)
+  기원전 날짜            그대로                     서기로 바뀜
+  빈 LOB (길이 0)        그대로                     NULL
+  뷰 7개 / 인덱스 6개    6 / 6 (SQL 변환 추가 후)   4 / 6
+  PL/SQL, 트리거         원본만 추출                변환해 줌 <- ora2pg 가 나음
+  * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
+  * 뷰는 "만들어졌는지" 를 셈. pgmig 는 처음엔 1 / 5 였고, SQL 변환을 추가한 뒤 같은 뷰로 다시 잰 값 (행 수만 1/15).
+    그 6개는 viewcheck 로 오라클 뷰와 전 행 일치 확인. ora2pg 뷰의 결과 값은 비교 안 함
+  * 변환만 따로 비교 (오라클 없이, 테스트 뷰 39개를 PG16 에 생성): pgmig 35 / ora2pg 32. 상세 bench/RESULT_oracle19c.txt
+
+[실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
+  데이터: orders 100만 / skew 30만(PK 치우침) / events 25만(복합 PK) / textpk 25만(문자 PK)
+  재현: bash bench/compare_pgloader.sh   (결과: bench/result.txt)
+
+                         pgmig                      pgloader
+  이관 시간              5.36초 (install~index)     8.28초
+  검증                   3.23초 (건수 + 전 컬럼 해시)  없음
+  원본 대비 행 해시      4개 테이블 일치             4개 테이블 일치
+  타입 보존              varchar(50) 유지            varchar(50) -> text (기본 캐스팅 규칙)
+  타깃 변조 3건 후       verify 가 불일치 청크 3개 지목, 없음 (변조 그대로)
+                         repair 3.36초로 그 청크만 복구 -> 원본과 일치
+                                                     복구하려면 전체 재적재
+  기타                   -                           1회 COPY 도중 멈춤 관찰 (재시도 시 정상)
+  * 같은 서버 안의 FDW 라 pgmig 에 유리한 조건. 실제 Oracle -> PG 는 실측 1 참고

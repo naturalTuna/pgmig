@@ -1,4 +1,4 @@
-pgmig v1.1.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
+pgmig v1.2.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
 =====================================================================
 
 target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
@@ -16,11 +16,20 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 - 자동으로 못 하는 건 "시도 -> 실패 -> 리포트에 원인/가이드/고칠 SQL" 로 넘김
 
 
+문서
+  docs/guide.txt          처음부터 끝까지 따라 하는 가이드, 오류 번호별 해결 방법
+  docs/architecture.txt   구조 그림, 청크와 정합성 확인 방식
+  docs/comparison.txt     ora2pg, ora_migrator, pgloader, AWS DMS 와 비교, 실측
+  docs/ai-guide.md        생성형 AI 에 첨부하는 안내서. 이 파일을 주고 사용법을 물어보면 됨
+  CHANGELOG.txt           변경 내역
+
+
 1. 구성
 ---------------------------------------------------------------------
 pgmig.sh                        CLI
 CHANGELOG.txt                   버전별 변경 내역
 manifest.json                   지원 PG 범위, 필요한 rpm (pg_project 의 pg_download.sh 가 읽음)
+docs/                           가이드, 구조, 비교, AI 안내서
 conf/pgmig.conf.example         설정 예시
 conf/pgmig.conf.oracle-test, .bench, .round3   오라클 테스트 1 / 2 / 3회차용 설정
 sql/core.sql                    공통부 (DDL 큐, 청크 태스크, 이관/검증 워커, diff, 수동 가이드)
@@ -304,47 +313,11 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 6. 다른 도구와 비교
 ---------------------------------------------------------------------
-[실측 1] ora2pg 25.0 과 Oracle 19.3 -> PostgreSQL 18.7 (서로 다른 서버, 14테이블 3,167만 행, 병렬 4, 각 1회)
-  상세/조건/안 재본 것: bench/RESULT_oracle19c.txt   재현: bench/ORACLE_BENCH_GUIDE.txt
-
-                         pgmig                      ora2pg (기본 방식)
-  데이터 적재            53초                       약 447초 (테이블별 시간 합)
-  제약 + 인덱스          19초                       21초
-  전 행 값 검증          51초                       안 재봄
-  NUMBER(12,2)           numeric(12,2)              double precision (PG_NUMERIC_TYPE 기본값)
-  NUMBER(19) 최대값      그대로                     bigint 범위 초과로 중단 (MODIFY_TYPE 필요)
-  기원전 날짜            그대로                     서기로 바뀜
-  빈 LOB (길이 0)        그대로                     NULL
-  뷰 7개 / 인덱스 6개    6 / 6 (SQL 변환 추가 후)   4 / 6
-  PL/SQL, 트리거         원본만 추출                변환해 줌 <- ora2pg 가 나음
-  * ora2pg 의 oracle_fdw 방식과 테이블 동시 처리(-P)는 안 재봄 (더 빨라질 수 있음)
-  * 뷰는 "만들어졌는지" 를 셈. pgmig 는 처음엔 1 / 5 였고, SQL 변환을 추가한 뒤 같은 뷰로 다시 잰 값 (행 수만 1/15).
-    그 6개는 viewcheck 로 오라클 뷰와 전 행 일치 확인. ora2pg 뷰의 결과 값은 비교 안 함
-  * 변환만 따로 비교 (오라클 없이, 테스트 뷰 39개를 PG16 에 생성): pgmig 35 / ora2pg 32. 상세 bench/RESULT_oracle19c.txt
-
-[실측 2] pgloader 3.6.7 과 PostgreSQL -> PostgreSQL (같은 서버, PG16, JOBS/workers=4)
-  데이터: orders 100만 / skew 30만(PK 치우침) / events 25만(복합 PK) / textpk 25만(문자 PK)
-  재현: bash bench/compare_pgloader.sh   (결과: bench/result.txt)
-
-                         pgmig                      pgloader
-  이관 시간              5.36초 (install~index)     8.28초
-  검증                   3.23초 (건수 + 전 컬럼 해시)  없음
-  원본 대비 행 해시      4개 테이블 일치             4개 테이블 일치
-  타입 보존              varchar(50) 유지            varchar(50) -> text (기본 캐스팅 규칙)
-  타깃 변조 3건 후       verify 가 불일치 청크 3개 지목, 없음 (변조 그대로)
-                         repair 3.36초로 그 청크만 복구 -> 원본과 일치
-                                                     복구하려면 전체 재적재
-  기타                   -                           1회 COPY 도중 멈춤 관찰 (재시도 시 정상)
-  * 같은 서버 안의 FDW 라 pgmig 에 유리한 조건. 실제 Oracle -> PG 는 실측 1 참고
-
-[기능 비교 - 문서 기준, 직접 돌려보지 않음]
-  ora2pg              사실상 표준. PL/SQL 변환, 이관 비용 산정 리포트, 데이터 비교 테스트 (속도/정확도는 위 실측 1)
-  ora_migrator        (CYBERTEC) pgmig 와 같은 구조 (oracle_fdw + PG 안의 staging). 증분(incremental) 이관 지원
-                      -> pgmig 는 CDC 없음. 대신 매일 시간 나눠 이관 + sync(범위 밖 신규 행 추가, verify+청크 재이관)로
-                         컷오버 다운타임을 "마지막 sync 시간" 으로 줄임 (행 단위 증분은 아님)
-  AWS SCT + DMS       CDC 포함, 클라우드 전제
-  pgmig 강점          청크 단위 검증 -> diff(PK 지목) -> repair -> cleanup 게이트 로 이어지는 정합성 루프,
-                      bash + psql 만 (폐쇄망), 끝나면 툴 흔적 제거
+  실측 (Oracle 19.3 -> PostgreSQL 18.7, 14테이블 3,167만 행, 병렬 4, 각 1회)
+    데이터 적재    pgmig 53초   / ora2pg 25.0 기본 방식 약 447초 (oracle_fdw 방식은 안 재봄)
+    전 행 값 검증  pgmig 51초   / ora2pg 안 재봄
+    PL/SQL         pgmig 는 원본만 추출 / ora2pg 는 변환해 줌 <- ora2pg 가 나음
+  조건, 값 보존 차이, pgloader 실측, ora_migrator / AWS DMS 와의 기능 비교: docs/comparison.txt
 
 
 7. 테스트 상태 (솔직하게)
@@ -389,6 +362,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       타입 매핑, 파티션 DDL 과 실제 행 라우팅, 뷰 변환/의존 재시도, default/시퀀스/identity,
       실패 DDL 가이드, 수동 작업 폴더, resolved / 수동 생성 뷰 감지,
       분할 컬럼 오라클 범위 조건 생성 (DATE -> TO_DATE, TIMESTAMP, 문자, NULL 포함 첫 청크), PL/SQL 원본 추출과 난이도
+  - test/check_docs.sh : 문서의 명령 / 설정 / 오류 번호가 프로그램과 같은지
   - test/fdw/run_fdw.sh : fdw/ 스크립트 21개 항목 (가짜 Instant Client 로 받기 -> 빌드 -> PG 에 로드 -> 제거)
 
 아직 확인 못 한 것
