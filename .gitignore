@@ -3,3 +3,4 @@ pgmig_report_*
 pgmig_final_report_*
 *_manual/
 dist/
+pgmig_log/

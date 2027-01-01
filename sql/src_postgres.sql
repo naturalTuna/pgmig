@@ -21,7 +21,7 @@ DECLARE
   v_schemas text[] := (SELECT array_agg(btrim(s))
                          FROM unnest(string_to_array(pgmig.cfg('schemas', ''), ',')) s WHERE btrim(s) <> '');
 BEGIN
-  IF v_schemas IS NULL THEN RAISE EXCEPTION 'SRC_SCHEMAS 가 비어 있음'; END IF;
+  IF v_schemas IS NULL THEN PERFORM pgmig.fail(2004, 'SRC_SCHEMAS 가 비어 있음', 'SRC_SCHEMAS is empty'); END IF;
 
   DROP FOREIGN TABLE IF EXISTS pgmig.pgs_tables, pgmig.pgs_columns, pgmig.pgs_tc, pgmig.pgs_kcu;
   CREATE FOREIGN TABLE pgmig.pgs_tables (table_schema text, table_name text, table_type text)
@@ -43,7 +43,7 @@ BEGIN
   CREATE TABLE pgmig.pc_kcu     AS SELECT * FROM pgmig.pgs_kcu     WHERE table_schema = ANY (v_schemas);
 
   IF NOT EXISTS (SELECT FROM pgmig.pc_tables) THEN
-    RAISE EXCEPTION '소스에서 테이블을 하나도 못 읽음 (SRC_SCHEMAS 확인)';
+    PERFORM pgmig.fail(3023, '소스에서 테이블을 하나도 못 읽음 (SRC_SCHEMAS 확인)', 'no table found in the source (check SRC_SCHEMAS)');
   END IF;
 
   INSERT INTO pgmig.tables (src_schema, src_table, tgt_schema, tgt_table)
