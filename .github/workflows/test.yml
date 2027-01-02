@@ -42,6 +42,7 @@ jobs:
           git ls-files '*.sh' | while read -r f; do bash -n "$f" || exit 1; done
           git ls-files '*.sh' | xargs shellcheck -S error
           python3 test/lint_oracle_queries.py
+          bash test/check_docs.sh
       - name: SQL 변환 (test/convert)
         if: ${{ !cancelled() }}
         run: bash test/convert/run_convert.sh

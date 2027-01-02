@@ -1,0 +1,238 @@
+pgmig 사용 가이드 (설치부터 삭제까지)
+=====================================================================
+  명령 요약과 지원 범위는 README.txt, 내부 구조는 docs/architecture.txt,
+  다른 도구와 비교는 docs/comparison.txt, 생성형 AI 에 줄 안내서는 docs/ai-guide.md
+
+  목차
+    1. 시작하기 전에
+    2. 파일 반입과 oracle_fdw 설치
+    3. 접속 계정 준비
+    4. 설정 파일
+    5. 한 번에 이관하기 (소스를 멈출 수 있을 때)
+    6. 여러 날에 나눠 이관하기 (큰 DB)
+    7. 소스가 운영 중일 때
+    8. 단계별로 확인할 것
+    9. 수동 작업 (PL/SQL, 실패한 뷰 / DDL)
+   10. HA 구성에 이관할 때
+   11. 끝난 뒤 정리
+   12. 로그
+   13. 문제 해결 (오류 번호)
+
+
+1. 시작하기 전에
+---------------------------------------------------------------------
+  맞는 경우    Oracle 11.2 이상의 테이블 / 데이터 / 인덱스 / 제약 / 뷰를 PostgreSQL 15 ~ 19 로 한 번 옮길 때
+  안 맞는 경우 PL/SQL 이 많음 -> ora2pg 를 같이 쓸 것 (pgmig 는 원본만 뽑아 줌)
+               멈추는 시간이 거의 없어야 함 -> 행 단위 실시간 복제(CDC) 도구가 필요
+               Oracle 외의 소스 -> 지금은 Oracle 만 지원 (postgres 는 자체 테스트용)
+
+  [ ] target 디스크 : 소스 데이터 크기 + 인덱스 + WAL 여유
+  [ ] 네트워크      : target PG 서버 -> Oracle 리스너 포트(보통 1521). 반대 방향은 필요 없음
+  [ ] 소스 문자셋   : SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET';
+  [ ] 멈출 수 있는 시간 : 마지막 반영과 전체 검증을 할 시간. 시험 이관으로 먼저 재 볼 것
+  [ ] 운영 전에 같은 구성의 시험 서버에서 처음부터 끝까지 한 번 해 볼 것
+
+  pgmig 가 바꾸는 것 : target DB (스키마, 테이블, pgmig 작업 스키마). 소스 Oracle 은 읽기만 함
+
+
+2. 파일 반입과 oracle_fdw 설치
+---------------------------------------------------------------------
+  [인터넷 되는 서버]
+    1) https://github.com/naturalTuna/pgmig/releases 에서 pgmig-X.Y.Z.tar.gz 와 .sha256
+         sha256sum -c pgmig-X.Y.Z.tar.gz.sha256 && tar xzf pgmig-X.Y.Z.tar.gz
+    2) oracle_fdw 와 Oracle Instant Client
+         bash pgmig-X.Y.Z/fdw/download.sh                # 소스가 Oracle 19c 이상
+         bash pgmig-X.Y.Z/fdw/download.sh --client 19    # 소스가 11.2 ~ 18c
+         -> pgmig_fdw/ 폴더가 생김. Oracle 라이선스에 동의해야 받음
+  [PG 서버]  pgmig-X.Y.Z/ 와 pgmig_fdw/ 를 옮긴 뒤
+         sudo dnf install gcc make unzip libaio          # 폐쇄망이면 rpm 을 같이 반입. --client 19 는 libnsl 도
+         bash pgmig_fdw/build.sh --pg-config /postgres/app/bin/pg_config
+    PG 재시작과 LD_LIBRARY_PATH 설정은 필요 없음. HA 면 모든 DB 노드에서 실행
+
+  pg_project 로 받은 번들이면 tools/pgmig/ 와 tools/pgmig_fdw/ 에 들어 있음 (다운로드 때 포함을 고른 경우)
+  설치 확인
+    psql -c "SELECT name, default_version FROM pg_available_extensions WHERE name = 'oracle_fdw'"
+
+
+3. 접속 계정 준비
+---------------------------------------------------------------------
+  [Oracle]
+    CREATE USER pgmig_reader IDENTIFIED BY "...";
+    GRANT CREATE SESSION, SELECT ANY TABLE, SELECT ANY DICTIONARY TO pgmig_reader;
+    GRANT FLASHBACK ANY TABLE TO pgmig_reader;           -- ORA_USE_SCN=on 을 쓸 때만
+    SELECT ANY DICTIONARY 를 줬으면 conf 에 ORA_DICT=dba. 못 주면 ORA_DICT=all (이 조합은 아직 실제로 확인하지 않음)
+  [PostgreSQL]
+    superuser 로 접속 (확장 / 서버 생성, repair 때 트리거 끄기)
+
+
+4. 설정 파일
+---------------------------------------------------------------------
+    cp conf/pgmig.conf.example conf/pgmig.conf && chmod 600 conf/pgmig.conf
+
+  꼭 바꿀 것
+    PGHOST PGPORT PGDATABASE PGUSER   target PostgreSQL. 비밀번호는 PGPASSWORD 또는 ~/.pgpass
+    SRC_DBSERVER                      '//10.0.0.5:1521/ORCL'
+    SRC_USER SRC_PASSWORD             위에서 만든 Oracle 계정
+    SRC_SCHEMAS                       'HR,SALES'  (대문자)
+    ORA_DICT                          dba 또는 all
+
+  크기에 따라 조절할 것
+    JOBS          병렬 세션 수. target 의 CPU 수와 디스크를 보고. 소스에도 그만큼 세션이 생김
+    CHUNK_ROWS    한 번에 옮기는 행 수 (기본 50만). 청크 하나가 몇 분을 넘으면 줄일 것
+    SPLIT_COLS    PK 로 나눌 수 없는 큰 테이블의 분할 컬럼
+    VERIFY_MODE   full(기본, 값까지) / count(건수만)
+
+  나머지는 conf/pgmig.conf.example 의 설명 참고. 설정은 명령마다 다시 읽으므로 고치고 같은 명령을 다시 실행하면 됨
+  (예외: SRC_TYPE, 접속 정보, ORA_NCHAR 는 install 때만. CHUNK_ROWS 와 SPLIT_COLS 는 schema 전에)
+
+
+5. 한 번에 이관하기 (소스를 멈출 수 있을 때)
+---------------------------------------------------------------------
+    ./pgmig.sh install
+    ./pgmig.sh analyze
+    ./pgmig.sh report check.txt        # ERROR(이관 안 됨) / WARN / MANUAL 을 먼저 읽을 것
+      -- 여기까지는 target 에 업무 테이블을 만들지 않음. 문제가 있으면 cleanup --force 하고 설정을 고쳐 다시
+    (소스 서비스 중지)
+    ./pgmig.sh cleanup --force && ./pgmig.sh install && ./pgmig.sh analyze
+      -- 시퀀스 현재 값을 analyze 때 읽으므로, 멈춘 뒤 다시 읽는 것이 안전
+    ./pgmig.sh schema
+    ./pgmig.sh data
+    ./pgmig.sh index
+    ./pgmig.sh verify
+    ./pgmig.sh fk
+    ./pgmig.sh view
+    ./pgmig.sh viewcheck
+    ./pgmig.sh report final.txt
+    (수동 작업, 애플리케이션 시험)
+    ./pgmig.sh cleanup
+
+  analyze 부터 report 까지 한 번에: ./pgmig.sh run   (설치가 안 돼 있으면 install 부터. cleanup 은 하지 않음)
+  검증에 실패하면 FK 를 만들기 전에 멈춤
+
+
+6. 여러 날에 나눠 이관하기 (큰 DB)
+---------------------------------------------------------------------
+    1일차      install -> analyze -> report 확인 -> schema
+    매일 밤    ./pgmig.sh data --until 04:00      종료 코드 3 = 시간이 돼서 멈춤. 다음 날 같은 명령으로 이어짐
+    적재 완료  ./pgmig.sh index
+    매일 밤    ./pgmig.sh sync --until 04:00      그동안 바뀐 것을 미리 반영 (선택)
+    전환       소스 중지 -> ./pgmig.sh sync -> fk -> view -> viewcheck -> report -> cleanup
+
+  cron 예
+    0 1 * * * cd /opt/pgmig && ./pgmig.sh data --until 04:00 >/dev/null 2>&1
+    결과는 pgmig_log/ 의 마지막 줄 (result=ok / deadline / failed) 로 확인
+  자세한 동작은 README 4-(7)
+
+
+7. 소스가 운영 중일 때
+---------------------------------------------------------------------
+  - 청크마다 읽는 시점이 달라 서로 안 맞을 수 있음
+  - ORA_USE_SCN=on 이면 모든 청크를 같은 시점으로 읽음. undo 보존 시간 안에 끝나야 함 (ORA-01555)
+  - 그 시점 이후에 바뀐 것은 sync 로 반영. 마지막 sync 는 반드시 소스를 멈추고 마감 옵션 없이
+
+
+8. 단계별로 확인할 것
+---------------------------------------------------------------------
+    ./pgmig.sh status                  언제든 진행 상황 (조회만)
+    data 중   target 의 pg_wal 크기, 디스크 여유. 소스의 세션 수와 I/O
+    verify    "정합성 검증 OK" 와 종료 코드 0. 불일치면 diff <태스크> 로 어떤 행인지 -> repair
+    report    이관 테이블 수 + 제외 테이블 수 = 소스 테이블 수 인지
+    이관 후   시퀀스 다음 값, 애플리케이션 계정 권한(이관하지 않음), 주요 화면과 배치의 결과
+
+
+9. 수동 작업 (PL/SQL, 실패한 뷰 / DDL)
+---------------------------------------------------------------------
+  report 를 실행하면 <리포트 이름>_manual/ 폴더가 생김
+    ddl_failed.sql        실패한 제약 / 인덱스 / default. 원인과 고친 예시
+    views/*.sql           실패한 뷰의 원문, 변환문, 안내
+    plsql/                프로시저 / 함수 / 패키지 / 트리거 원본. 머리에 난이도와 대체 방법
+    plsql_summary.txt     PL/SQL 난이도 표
+  고쳐서 psql -f 로 실행한 뒤
+    뷰   ./pgmig.sh view 를 다시 실행하면 직접 만든 뷰를 알아봄
+    DDL  ./pgmig.sh resolved <번호>     리포트 7번의 #번호
+  권한(GRANT), 시노님, MVIEW, DB Link, Job 은 옮기지 않음. 목록은 리포트에 있음
+
+
+10. HA 구성에 이관할 때
+---------------------------------------------------------------------
+  대량 적재는 데이터 크기 이상으로 WAL 이 나옴. 스탠바이나 아카이브가 못 따라오면 pg_wal 이 디스크를 채울 수 있음
+  가장 단순한 방법 : 프라이머리 한 대로 이관을 끝낸 뒤 스탠바이를 붙이기
+  이미 HA 면       : 모든 노드에 oracle_fdw 를 설치하고, pg_project 운영가이드 11-5 (아카이브 / 스탠바이 분리 후 복구) 를 따를 것
+  ※ HA 구성에 직접 이관하는 것은 아직 실제로 확인하지 않음
+
+
+11. 끝난 뒤 정리
+---------------------------------------------------------------------
+    ./pgmig.sh cleanup                 전 청크 검증 OK 일 때만 지움. 최종 리포트를 먼저 저장
+    bash pgmig_fdw/remove.sh --pg-config /postgres/app/bin/pg_config
+    psql -c "VACUUM (ANALYZE)"         이관 직후 한 번
+    비밀번호가 든 conf/pgmig.conf 삭제, Oracle 의 pgmig_reader 계정 삭제
+  남는 것 : 이관한 객체, 리포트, pgmig_log/, (TO_CHAR 함수 인덱스가 있었으면) <스키마>.ora_to_char()
+
+
+12. 로그
+---------------------------------------------------------------------
+  실행한 위치의 pgmig_log/pgmig_YYYYMMDD.log (영어, 권한 600). 위치는 conf 의 LOG_DIR, 끄려면 --no-log
+
+    2027-01-02 01:43:57 [1568] INFO  start pgmig 1.2.0 command=data target=/tmp:5518/pgmig_st_tgt source=postgres schemas=app
+    2027-01-02 01:43:58 [1568] INFO  chunks 35/35 done, 0 failed, 288000 rows loaded
+    2027-01-02 01:43:58 [1568] INFO  end command=data result=ok rc=0 elapsed=1s
+
+  실패만 보기 : grep -hE 'WARN|ERROR|result=(failed|interrupted)' pgmig_log/*.log
+  비밀번호는 남지 않고 데이터 값은 가리지만, 밖으로 보낼 때는 한 번 훑어볼 것
+
+
+13. 문제 해결 (오류 번호)
+---------------------------------------------------------------------
+  화면과 로그에 같은 번호가 나옴.  1xxx 접속·설치 / 2xxx 설정·옵션 / 3xxx 이관 / 4xxx 검증 / 5xxx DDL·뷰 / 9001 SQL 오류 원문
+
+  PGMIG-1001  target PostgreSQL 접속 실패     위에 나온 psql 오류, conf 의 PGHOST / PGPORT / PGDATABASE / PGUSER
+  PGMIG-1002  psql 이 없음                    PG 의 bin 을 PATH 에 추가
+  PGMIG-1003  oracle_fdw 가 없음              2장의 build.sh. 다른 PG 에 설치한 것은 아닌지 pg_config 확인
+  PGMIG-1004  오라클 접속 실패                리스너 / 서비스 이름 / 계정. cleanup --force -> install
+  PGMIG-1005  소스 문자셋 조회 실패           계정의 딕셔너리 권한
+  PGMIG-2001  설정 파일 없음                  conf/pgmig.conf 를 만들거나 PGMIG_CONF 로 지정
+  PGMIG-2002  --until 형식                    04:00 또는 '2027-01-04 04:00'
+  PGMIG-2003  분 값이 숫자가 아님             --max-minutes, --stop-before
+  PGMIG-2004  설정 값이 틀림                  메시지에 나온 항목 확인. SRC_SCHEMAS 는 대문자
+  PGMIG-2005  플러그인 파일 없음              압축을 온전히 풀었는지
+  PGMIG-2006  검증 모드                       count 또는 full
+  PGMIG-2007  명령 사용법                     번호는 숫자로
+  PGMIG-2008  옵션 값이 빠짐
+  PGMIG-2009  --lang                          ko 또는 en
+  PGMIG-2020  CHUNK_SPLIT                     quantile 또는 uniform
+  PGMIG-3001  pgmig 미설치                    install 먼저
+  PGMIG-3002  이미 설치됨                     처음부터 다시 하려면 cleanup --force
+  PGMIG-3003  foreign server 가 이미 있음     pgmig 스키마 없이 서버만 있는 상태. 직접 만든 것이 아니면 DROP SERVER pgmig_src CASCADE
+  PGMIG-3004  이관할 테이블이 없음            analyze 먼저, EXCLUDE_TABLES 확인
+  PGMIG-3005  테이블 생성 실패                같은 이름의 테이블이 있으면 덮어쓰지 않음. 지우거나 SCHEMA_MAP 으로 다른 스키마에
+  PGMIG-3006  청크 없음                       schema 먼저
+  PGMIG-3007  실패한 청크                     위 표의 error 를 보고 해결한 뒤 data 를 다시 (실패분만)
+  PGMIG-3008  끝나지 않은 청크                다른 창에서 실행 중인지 확인하고 다시
+  PGMIG-3009  이관된 청크 없음                data 먼저
+  PGMIG-3010  워커가 비정상 종료              같은 명령을 다시. 반복되면 target 의 PG 로그(메모리 부족 등)
+  PGMIG-3011  이관 이력 없음                  그래도 지우려면 cleanup --force
+  PGMIG-3012  cleanup 거부                    검증이 안 끝남. verify / repair 먼저
+  PGMIG-3013  작업 스키마의 설정이 이상함     pgmig 스키마를 직접 고친 적이 있는지
+  PGMIG-3014  제거 실패 (롤백됨)              pgmig_stage 를 참조하는 사용자 뷰 / 함수를 먼저 지울 것
+  PGMIG-3015  run 에서 데이터 이관 실패       PGMIG-3007 과 같음
+  PGMIG-3020  이미 schema / data 진행됨       다시 analyze 하려면 cleanup --force 후 install
+  PGMIG-3021  없는 태스크 번호                status / verify 의 task 번호
+  PGMIG-3022  PK 없는 테이블의 diff           행 단위로 볼 수 없음. repair 는 가능
+  PGMIG-3023  소스 테이블을 못 읽음           SRC_SCHEMAS 대문자, SELECT 권한
+  PGMIG-4001  불일치 / 미검증 청크            diff <task> -> repair
+  PGMIG-4002  FK 고아 행                      소스를 멈추고 repair 또는 sync 를 다시
+  PGMIG-4003  VERIFY_MODE=count 로 sync       full 권장
+  PGMIG-4004  run 에서 검증 실패              diff / repair -> fk -> view -> report
+  PGMIG-5001  DDL 실패                        리포트 7번과 <리포트>_manual/ddl_failed.sql
+  PGMIG-5002  뷰 생성 실패                    <리포트>_manual/views/
+  PGMIG-5003  뷰 결과가 다름                  리포트 6번. SYSDATE 를 쓰는 뷰는 다를 수 있음
+  PGMIG-9001  SQL 오류 원문                   PostgreSQL / Oracle 이 낸 오류. ORA- 번호가 있으면 그것으로 찾을 것
+
+  자주 보는 Oracle 오류
+    ORA-12514 / 12541   서비스 이름 / 리스너. SRC_DBSERVER 와 방화벽
+    ORA-01017           계정 / 비밀번호
+    ORA-01555           undo 부족. ORA_USE_SCN=on 으로 오래 걸릴 때. undo_retention 을 늘리거나 나눠서
+    ORA-00942           SELECT 권한
+  invalid byte sequence ... 0x00   문자열 안에 0x00. 지워도 되면 ORA_STRIP_ZEROS=on 후 data 다시
+  no partition of relation ... found for row   그 범위의 파티션이 없음. target 에 만들고 data 다시
