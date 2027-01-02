@@ -4,7 +4,7 @@
   2회차  정확도+속도  타입 경계값, 대용량, 문자셋, 다른 툴과 비교 (~10GB)   05_bench_data.sql
   3회차  운영 상황    문자 PK, 복합 파티션, 며칠 나눠 이관하는 중 소스 변경  07_ops_data.sql + 08_ops_changes.sql
 
-이 문서의 [O] = 오라클 서버(oracle 계정), [P] = PG 서버(postgres 계정, pgmig 폴더)
+이 문서의 [O] = 오라클 서버(oracle 계정), [P] = PG 서버(postgres 계정, pgmover 폴더)
 
 
 1. 무엇을 어느 회차에서 확인하나
@@ -34,30 +34,30 @@
     -> [PASS] 4개 + "[완료]" 가 나와야 함. [FAIL] 이면 이관하지 말 것
 
 [O] 정답지를 PG 서버로
-    scp ~/pgmig_round/bench_fp_oracle.csv postgres@<PG IP>:~/fp<회차>.csv
+    scp ~/pgmover_round/bench_fp_oracle.csv postgres@<PG IP>:~/fp<회차>.csv
 
 [P] 설정 (회차마다 DB 와 설정 파일이 다름)
     회차  DB           설정 견본                    오라클 스키마 -> PG 스키마
-    1     migtest      conf/pgmig.conf.oracle-test  PGMIG_SRC -> app, PGMIG_REF -> ref
-    2     mig_pgmig    conf/pgmig.conf.bench        PGMIG_BENCH -> pgmig_bench
-    3     mig_round3   conf/pgmig.conf.round3       PGMIG_OPS -> pgmig_ops, PGMIG_HIST -> pgmig_hist
+    1     migtest      conf/pgmover.conf.oracle-test  PGMIG_SRC -> app, PGMIG_REF -> ref
+    2     mig_pgmover  conf/pgmover.conf.bench      PGMIG_BENCH -> pgmig_bench
+    3     mig_round3   conf/pgmover.conf.round3     PGMIG_OPS -> pgmig_ops, PGMIG_HIST -> pgmig_hist
     createdb <DB>
-    cp conf/<견본> conf/pgmig.conf ; chmod 600 conf/pgmig.conf
-    vi conf/pgmig.conf          (SRC_DBSERVER, 1회차는 PGDATABASE 도)
+    cp conf/<견본> conf/pgmover.conf ; chmod 600 conf/pgmover.conf
+    vi conf/pgmover.conf        (SRC_DBSERVER, 1회차는 PGDATABASE 도)
 
 [P] 이관
-    ./pgmig.sh install ; ./pgmig.sh analyze ; ./pgmig.sh report r<회차>.txt
-    ./pgmig.sh schema ; ./pgmig.sh data ; ./pgmig.sh index ; ./pgmig.sh verify ; ./pgmig.sh fk ; ./pgmig.sh view
+    ./pgmover.sh install ; ./pgmover.sh analyze ; ./pgmover.sh report r<회차>.txt
+    ./pgmover.sh schema ; ./pgmover.sh data ; ./pgmover.sh index ; ./pgmover.sh verify ; ./pgmover.sh fk ; ./pgmover.sh view
     1회차 단계별 기대 결과: README_TEST.txt 3장
     3회차 기대 결과: 테이블 13, index 실패 0, fk 실패 0, view 성공 12 / 실패 0
-    뷰 결과 비교:  ./pgmig.sh viewcheck    (소스가 바뀌지 않은 상태에서. v_txn_last 는 같은 시각 거래가 있으면 다를 수 있음)
+    뷰 결과 비교:  ./pgmover.sh viewcheck  (소스가 바뀌지 않은 상태에서. v_txn_last 는 같은 시각 거래가 있으면 다를 수 있음)
 
 [P] 채점 (소스를 바꾼 뒤라면 [O] 에서 bash round.sh fp 로 정답지부터 다시 만들 것)
     psql -d <DB> -f bench/fingerprint_pg.sql
     psql -d <DB> -c "TRUNCATE bench_fp.ora" -c "\copy bench_fp.ora FROM '$HOME/fp<회차>.csv' CSV HEADER"
     1회차: psql -d migtest    -c "SELECT * FROM bench_fp.summary('app','PGMIG_SRC')" -c "SELECT * FROM bench_fp.summary('ref','PGMIG_REF')"
            (이관에서 일부러 뺀 테이블은 MISSING 으로 나오는 게 정상)
-    2회차: psql -d mig_pgmig  -c "SELECT * FROM bench_fp.summary('pgmig_bench')"
+    2회차: psql -d mig_pgmover  -c "SELECT * FROM bench_fp.summary('pgmig_bench')"
     3회차: psql -d mig_round3 -c "SELECT * FROM bench_fp.summary('pgmig_ops','PGMIG_OPS')" -c "SELECT * FROM bench_fp.summary('pgmig_hist','PGMIG_HIST')"
     틀린 것만: SELECT tab, col, metric, ora, pg, status, note FROM bench_fp.compare('<PG스키마>','<오라클스키마>') WHERE status NOT IN ('OK','NEAR');
 
@@ -68,16 +68,16 @@
 3. 3회차 시나리오 (운영처럼 며칠 나눠 이관)
 ---------------------------------------------------------------------
 (1) install -> analyze -> schema 까지 한 뒤, 1일차: 1분만 이관
-    [P] ./pgmig.sh data --max-minutes 1 --stop-before 0 ; echo $?
+    [P] ./pgmover.sh data --max-minutes 1 --stop-before 0 ; echo $?
         3 = 마감으로 멈춤 (정상). 0 이면 1분 안에 다 끝난 것 -> SCALE 을 키우거나 그대로 진행
 (2) 그 사이 소스 변경 -> 이어서 이관
     [O] bash round.sh change 1        신규 회원/주문/거래/로그
-    [P] ./pgmig.sh data ; ./pgmig.sh index
+    [P] ./pgmover.sh data ; ./pgmover.sh index
     [O] bash round.sh change 2        수정, 삭제, 0.01원 차이, 시각이 NULL 인 로그
-    [P] ./pgmig.sh sync ; echo $?     0 이어야 함
-    [P] ./pgmig.sh fk                 실패 0
+    [P] ./pgmover.sh sync ; echo $?   0 이어야 함
+    [P] ./pgmover.sh fk               실패 0
     [O] bash round.sh change 3        신규 + CLOB 끝 2글자 + 회원 삭제 (FK 가 걸린 상태에서 repair 되는지)
-    [P] ./pgmig.sh sync ; echo $?     0
+    [P] ./pgmover.sh sync ; echo $?   0
     [O] bash round.sh fp -> 정답지 복사 -> 채점: 불일치 0 이어야 함
 (3) 분할 조건이 오라클로 내려갔는지
     [O] sqlplus system@//localhost:1521/orclpdb1
@@ -87,16 +87,16 @@
         "LOG_AT" 범위 조건이 있고 rows_processed 가 약 10만이면 정상. 300만이면 청크마다 전체를 읽는 것
 (4) INTERVAL 파티션에 새 날짜
     [O] bash round.sh change 4
-    [P] ./pgmig.sh sync               실패가 정상 (no partition of relation "sensor_log" found for row)
+    [P] ./pgmover.sh sync             실패가 정상 (no partition of relation "sensor_log" found for row)
         해당 날짜 파티션을 만들고 다시 sync -> 0
 (5) SCN 고정 읽기 (별도 DB 에서)
     [P] createdb mig_scn
-        sed "s/^PGDATABASE=.*/PGDATABASE=mig_scn/; s/^CHUNK_ROWS=.*/CHUNK_ROWS=2000/; s/^ORA_USE_SCN=off/ORA_USE_SCN=on /; s/^SPLIT_COLS=.*/SPLIT_COLS=/" conf/pgmig.conf > conf/pgmig.conf.scn
-        chmod 600 conf/pgmig.conf.scn
-        echo "EXCLUDE_TABLES='PGMIG_HIST.%,PGMIG_OPS.MEMBER,PGMIG_OPS.CATEGORY,PGMIG_OPS.PRODUCT,PGMIG_OPS.ORDER%,PGMIG_OPS.TXN,PGMIG_OPS.BRANCH%,PGMIG_OPS.SENSOR%,PGMIG_OPS.CALL%,PGMIG_OPS.BIG%,PGMIG_OPS.부서%'" >> conf/pgmig.conf.scn
-        PGMIG_CONF=conf/pgmig.conf.scn ./pgmig.sh install     (이어서 analyze, schema 도 같은 식)
+        sed "s/^PGDATABASE=.*/PGDATABASE=mig_scn/; s/^CHUNK_ROWS=.*/CHUNK_ROWS=2000/; s/^ORA_USE_SCN=off/ORA_USE_SCN=on /; s/^SPLIT_COLS=.*/SPLIT_COLS=/" conf/pgmover.conf > conf/pgmover.conf.scn
+        chmod 600 conf/pgmover.conf.scn
+        echo "EXCLUDE_TABLES='PGMIG_HIST.%,PGMIG_OPS.MEMBER,PGMIG_OPS.CATEGORY,PGMIG_OPS.PRODUCT,PGMIG_OPS.ORDER%,PGMIG_OPS.TXN,PGMIG_OPS.BRANCH%,PGMIG_OPS.SENSOR%,PGMIG_OPS.CALL%,PGMIG_OPS.BIG%,PGMIG_OPS.부서%'" >> conf/pgmover.conf.scn
+        PGMOVER_CONF=conf/pgmover.conf.scn ./pgmover.sh install   (이어서 analyze, schema 도 같은 식)
     [O] sqlplus 에서  EXEC PGMIG_OPS.PROC_TRANSFER(300)       5분 동안 계좌 이체 (합계는 항상 그대로)
-    [P] 이체가 도는 중에  PGMIG_CONF=conf/pgmig.conf.scn ./pgmig.sh data
+    [P] 이체가 도는 중에  PGMOVER_CONF=conf/pgmover.conf.scn ./pgmover.sh data
         psql -d mig_scn -c "SELECT sum(bal) FROM pgmig_ops.balance"     1000000000.00 이어야 함
         ORA_USE_SCN=off 로 바꿔 처음부터 다시 하면 합계가 어긋날 수 있음 (비교용)
 

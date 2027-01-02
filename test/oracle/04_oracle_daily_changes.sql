@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 시나리오 D: 며칠에 나눠 이관하는 도중 소스(오라클)가 계속 바뀌는 경우 -> sync 가 따라잡는지
 --   실행 시점: README_TEST.txt 5-[D] 의 (3) 단계 (data 를 마감으로 일부만 돌린 뒤)
@@ -32,4 +32,4 @@ COMMIT;
 SELECT 'ORDERS' t, COUNT(*) cnt FROM ORDERS UNION ALL SELECT 'NO_PK_LOG', COUNT(*) FROM NO_PK_LOG;
 
 ALTER SESSION SET CURRENT_SCHEMA = SYSTEM;
-PROMPT 소스 변경 완료. 이제 PG 쪽에서: ./pgmig.sh data ; ./pgmig.sh index ; ./pgmig.sh sync
+PROMPT 소스 변경 완료. 이제 PG 쪽에서: ./pgmover.sh data ; ./pgmover.sh index ; ./pgmover.sh sync

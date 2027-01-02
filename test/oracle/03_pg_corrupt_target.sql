@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 시나리오 B: target(PostgreSQL) 데이터가 깨진 경우 -> verify 가 잡는지, repair 로 복구되는지
 --   실행 시점: verify 가 전부 OK 인 상태에서
 --   실행: psql -d <테스트 DB> -f 03_pg_corrupt_target.sql
---   기대: ./pgmig.sh verify full -> 아래 5개 테이블의 청크가 불일치
---         ./pgmig.sh diff <task>  -> 어떤 PK 가 없음/값 다름인지
---         ./pgmig.sh repair       -> 해당 청크만 삭제 후 재적재, 재검증 OK
+--   기대: ./pgmover.sh verify full -> 아래 5개 테이블의 청크가 불일치
+--         ./pgmover.sh diff <task>  -> 어떤 PK 가 없음/값 다름인지
+--         ./pgmover.sh repair       -> 해당 청크만 삭제 후 재적재, 재검증 OK
 -- =====================================================================
 DELETE FROM app.orders WHERE order_id = 150000;                        -- 행 누락
 UPDATE app.orders SET note = '변조' WHERE order_id = 270000;            -- 값 변조

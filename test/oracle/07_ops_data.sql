@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 3회차: 운영형 데이터 (쇼핑몰 + 계좌)  PGMIG_OPS / PGMIG_HIST
 --   01 = 기능별 성공/실패 케이스, 05 = 속도/정확도 비교용 데이터라면

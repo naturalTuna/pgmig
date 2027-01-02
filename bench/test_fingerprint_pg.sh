@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # 채점기(bench/fingerprint_pg.sql) 자체 점검 — 오라클 없이
 #   "정답" 스키마의 지문을 만들고, 그대로 복사한 스키마는 전부 OK, 일부러 망가뜨린 스키마는
 #   망가뜨린 곳만 DIFF / MISSING / ERROR / ROUNDED 로 나오는지 확인. 오라클 CSV 형식 \copy 도 확인

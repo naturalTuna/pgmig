@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 소스 지문(fingerprint) 만들기 — 툴과 무관한 "정답지"
---   이관 툴의 자체 검증(pgmig verify, ora2pg TEST_DATA)은 그 툴이 읽은 값끼리 비교하므로
+--   이관 툴의 자체 검증(pgmover verify, ora2pg TEST_DATA)은 그 툴이 읽은 값끼리 비교하므로
 --   툴 자체의 변환 버그는 못 잡는다. 그래서 오라클에서 직접 계산한 컬럼별 집계값을
 --   CSV 로 떨어뜨리고, PG 쪽 bench/fingerprint_pg.sql 이 같은 계산을 해서 비교한다.
 --

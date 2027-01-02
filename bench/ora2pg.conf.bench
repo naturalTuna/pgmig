@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # ora2pg 비교용 설정 (PGMIG_BENCH -> mig_ora2pg.pgmig_bench)
 #   ora2pg 25.x 기준. 지시어 이름이 버전마다 조금 다를 수 있으니
 #   설치 후 ora2pg 가 만든 ora2pg.conf.dist 에서 같은 이름이 있는지 확인할 것
@@ -28,7 +28,7 @@ PG_USER         postgres
 # 비밀번호가 든 파일 경로를 줘도 됨 (chmod 600)
 PG_PWD          <postgres 비번 또는 비번 파일 경로>
 
-# 병렬 — pgmig JOBS=4 와 맞춤
+# 병렬 — pgmover JOBS=4 와 맞춤
 # PG 쪽 적재 프로세스 (-j)
 JOBS            4
 # 한 테이블을 오라클에서 나눠 읽는 수 (-J). 숫자 PK 가 있어야 나눔
@@ -55,7 +55,7 @@ TRUNCATE_TABLE  1
 DROP_FKEY       0
 STOP_ON_ERROR   0
 
-# 인덱스 / 제약을 데이터 적재 뒤에 따로 실행 (pgmig 의 index / fk 단계와 같은 순서)
+# 인덱스 / 제약을 데이터 적재 뒤에 따로 실행 (pgmover 의 index / fk 단계와 같은 순서)
 FILE_PER_CONSTRAINT 1
 FILE_PER_INDEX      1
 FILE_PER_FKEYS      1

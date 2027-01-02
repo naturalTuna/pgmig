@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- 변환 결과를 실행한 값이 오라클 규칙대로인지. 기대값은 오라클 문서의 규칙으로 손으로 계산한 것
 CREATE SCHEMA s; SET search_path = s, public;
 CREATE TABLE emp (empno int, ename varchar(20), job varchar(20), sal numeric(10,2), comm numeric(10,2), deptno int, hiredate timestamp(0), fired timestamp(0), st char(2));
@@ -16,8 +16,8 @@ CREATE TABLE sal (yr int, reg varchar(10), amt int, qty int);
 INSERT INTO sal VALUES (2023,'서울',10,1),(2023,'부산',20,2),(2023,'서울',5,NULL),(2024,'서울',7,3),(2024,'대구',9,9);
 CREATE TABLE wide (id int, q1 int, q2 int, q3 int); INSERT INTO wide VALUES (1,10,NULL,30),(2,NULL,NULL,5);
 CREATE TABLE loc (loc varchar(20), zip int); INSERT INTO loc VALUES ('서울',1);
-CREATE TABLE pgmig.oc_coltypes AS SELECT '{"empno":"int","ename":"str","job":"str","sal":"dec","comm":"dec","deptno":"int","hiredate":"date","fired":"date","st":"str","dname":"str","loc":"str","zip":"int","id":"int","pid":"int","nm":"str","amt":"dec"}'::jsonb AS types;
-INSERT INTO pgmig.config VALUES ('schemas', 'S') ON CONFLICT DO NOTHING;
+CREATE TABLE pgmover.oc_coltypes AS SELECT '{"empno":"int","ename":"str","job":"str","sal":"dec","comm":"dec","deptno":"int","hiredate":"date","fired":"date","st":"str","dname":"str","loc":"str","zip":"int","id":"int","pid":"int","nm":"str","amt":"dec"}'::jsonb AS types;
+INSERT INTO pgmover.config VALUES ('schemas', 'S') ON CONFLICT DO NOTHING;
 
 CREATE TABLE t (id serial, name text, ora text, want text);
 INSERT INTO t (name, ora, want) VALUES
@@ -162,7 +162,7 @@ DO $$
 DECLARE r record; c text; got text; ok int := 0; bad int := 0;
 BEGIN
   FOR r IN SELECT * FROM t ORDER BY id LOOP
-    c := pgmig.ora_view_text(r.ora);
+    c := pgmover.ora_view_text(r.ora);
     BEGIN got := run2(c); EXCEPTION WHEN OTHERS THEN got := 'ERROR ' || SQLERRM; END;
     -- 숫자는 표기(2.50 / 2.5)가 아니라 값으로
     IF got = r.want OR regexp_replace(got, '(\.\d*?)0+(?=$|[|,])', '\1', 'g') IN (regexp_replace(r.want, '(\.\d*?)0+(?=$|[|,])', '\1', 'g'), r.want)
@@ -170,7 +170,7 @@ BEGIN
     ELSE bad := bad + 1; RAISE WARNING E'[FAIL] %\n  원문 %\n  변환 %\n  기대 %\n  실제 %', r.name, r.ora, c, r.want, got; END IF;
   END LOOP;
   FOR r IN SELECT * FROM nt LOOP
-    c := pgmig.ora_view_text(r.ora);
+    c := pgmover.ora_view_text(r.ora);
     BEGIN got := coalesce(run2(c), '<null>'); bad := bad + 1; RAISE WARNING E'[FAIL] 실패해야 하는데 실행됨: %\n  변환 %\n  결과 %', r.name, c, got;
     EXCEPTION WHEN OTHERS THEN ok := ok + 1; END;
   END LOOP;

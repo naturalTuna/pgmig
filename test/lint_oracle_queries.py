@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 """sql/src_oracle.sql 이 oracle_fdw 로 보내는 쿼리의 SELECT 목록 검사 (오라클 없이)
 
   - 식에는 별칭이 있어야 하고, 컬럼 이름이 겹치면 안 됨 (ORA-00918 등)
@@ -65,7 +65,7 @@ def check(label, q, cols=None):
 
 
 ok, n = True, 0
-for m in re.finditer(r"pgmig\.ora_ft\('(\w+)',\s*((?:'[^']*'\s*)+),\s*(?:\$o\$(.*?)\$o\$|'([^']*)')", SRC, re.S):
+for m in re.finditer(r"pgmover\.ora_ft\('(\w+)',\s*((?:'[^']*'\s*)+),\s*(?:\$o\$(.*?)\$o\$|'([^']*)')", SRC, re.S):
     cols = split_top("".join(re.findall(r"'([^']*)'", m.group(2))))
     ok &= check(m.group(1), m.group(3) or m.group(4), cols)
     n += 1

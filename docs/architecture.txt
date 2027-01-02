@@ -1,26 +1,26 @@
-pgmig 구조
+pgmover 구조
 =====================================================================
 
 1. 전체 그림
 ---------------------------------------------------------------------
-      pgmig.sh (bash)                      target PostgreSQL 15 ~ 19                            소스
+      pgmover.sh (bash)                    target PostgreSQL 15 ~ 19                            소스
    +--------------------+        +--------------------------------------------+        +----------------+
-   | 명령 / 설정 / 로그 |  psql  |  pgmig 스키마                              |        |  Oracle        |
+   | 명령 / 설정 / 로그 |  psql  |  pgmover 스키마                            |        |  Oracle        |
    | 병렬 세션 띄우기   | -----> |    작업 목록(tasks, ddl, views, issues)    |        |                |
    | 리포트 저장        |        |    변환 / 이관 / 검증 (PL/pgSQL)           |        |                |
-   +--------------------+        |  pgmig_stage 스키마                        |  OCI   |                |
+   +--------------------+        |  pgmover_stage 스키마                      |  OCI   |                |
                                  |    foreign table ------- oracle_fdw ------ | -----> |  테이블 / 뷰   |
                                  |  업무 스키마 (이관 결과)                   |  읽기  |  딕셔너리      |
                                  +--------------------------------------------+        +----------------+
 
-  - 데이터는 pgmig.sh 를 거치지 않음. target 이 소스에서 직접 읽어 INSERT ... SELECT
+  - 데이터는 pgmover.sh 를 거치지 않음. target 이 소스에서 직접 읽어 INSERT ... SELECT
   - 작업 상태가 전부 target DB 안에 있음 -> 중간에 끊겨도 같은 명령으로 이어짐
-  - cleanup 하면 pgmig, pgmig_stage, foreign server, (이 도구가 만들었으면) 확장까지 사라짐
+  - cleanup 하면 pgmover, pgmover_stage, foreign server, (이 도구가 만들었으면) 확장까지 사라짐
 
 
 2. 단계와 하는 일
 ---------------------------------------------------------------------
-  install    확장, foreign server, user mapping, pgmig 스키마. 소스 접속과 문자셋 확인
+  install    확장, foreign server, user mapping, pgmover 스키마. 소스 접속과 문자셋 확인
   analyze    소스 딕셔너리 -> tables / columns / constraints / indexes / sequences / partitions / views / plsql
              타입 매핑, 옮길 수 없는 것을 issues 에 기록
   schema     테이블과 파티션 생성 (인덱스와 제약은 아직 없음), foreign table 생성, 청크 계획
@@ -39,7 +39,7 @@ pgmig 구조
 
 3. 청크 : 이관 / 검증 / 재이관의 단위
 ---------------------------------------------------------------------
-  큰 테이블을 PK(또는 SPLIT_COLS) 범위로 나눔. 상태는 pgmig.tasks 에 기록
+  큰 테이블을 PK(또는 SPLIT_COLS) 범위로 나눔. 상태는 pgmover.tasks 에 기록
 
     적재   pending -> running -> done
                          |-----> failed        data 를 다시 실행하면 pending 으로
@@ -70,7 +70,7 @@ pgmig 구조
 
 6. 파일 구성
 ---------------------------------------------------------------------
-  pgmig.sh               명령, 설정 읽기, 병렬 세션, 로그, 리포트
+  pgmover.sh             명령, 설정 읽기, 병렬 세션, 로그, 리포트
   sql/core.sql           공통부 : 작업 목록, 적재 / 검증 워커, sync, diff, 수동 안내
   sql/src_oracle.sql     Oracle 전용 : 딕셔너리 조회, 타입 매핑, SQL 변환, PL/SQL 원본
   sql/src_postgres.sql   자체 테스트용
@@ -82,5 +82,5 @@ pgmig 구조
 
 7. 다른 도구와의 연결
 ---------------------------------------------------------------------
-  pg_project   번들에 넣으면 tools/pgmig/. 설치와 HA 구성은 pg_project 가 담당
-  pgtune       이관이 끝난 뒤 health / workload 로 성능 점검 (Oracle 의 힌트와 통계는 옮겨지지 않음)
+  pg_project   번들에 넣으면 tools/pgmover/. 설치와 HA 구성은 pg_project 가 담당
+  pgplanwise   이관이 끝난 뒤 health / workload 로 성능 점검 (Oracle 의 힌트와 통계는 옮겨지지 않음)

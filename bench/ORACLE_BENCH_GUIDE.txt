@@ -1,4 +1,4 @@
-pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
+pgmover 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
 =====================================================================
 파일
   test/oracle/01_oracle_testdata.sql    기능별 성공/실패 케이스 (기존, README_TEST.txt)
@@ -6,7 +6,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   test/oracle/06_bench_fingerprint.sql  오라클에서 직접 계산한 컬럼별 지문 -> bench_fp_oracle.csv (정답지)
   bench/fingerprint_pg.sql              PG 쪽 채점기 (툴과 무관하게 같은 기준으로 채점)
   bench/test_fingerprint_pg.sh          채점기 자체 점검 (오라클 없이, 29 항목)
-  conf/pgmig.conf.bench                 pgmig 설정
+  conf/pgmover.conf.bench               pgmover 설정
   bench/ora2pg.conf.bench               ora2pg 설정
 
 
@@ -48,7 +48,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
     ora2pg -c bench/ora2pg.conf.bench -t SHOW_VERSION      -> 오라클 버전 나오면 OK
 
 [target DB]  툴마다 빈 DB 를 따로 (같은 서버, 같은 설정)
-  createdb mig_pgmig ; createdb mig_ora2pg ; createdb mig_fdwraw     (선택: createdb mig_oramig)
+  createdb mig_pgmover ; createdb mig_ora2pg ; createdb mig_fdwraw   (선택: createdb mig_oramig)
 
 
 2. 데이터 만들기
@@ -84,7 +84,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   A4  지문 채점 (7장)                                       DIFF 는 아래 "알려진 차이" 만
   A5  객체 수 / 시퀀스 / 타입 (7장)                         PK·FK·인덱스·파티션 수 같음, 시퀀스 OK
   A6  README_TEST 5장 A/B/C (소스 변경 / target 변조 / 중간에 죽이기)   verify 가 잡고 repair 후 전부 OK
-  A7  cleanup                                               pgmig 흔적 0, 데이터 그대로
+  A7  cleanup                                               pgmover 흔적 0, 데이터 그대로
 
 [B. 실제 오라클에서만 의미 있는 것 — 꼭]
   B1  문자셋: BENCH_TEXT 를 sqlplus 와 psql 로 몇 행 눈으로 대조 (ID 1~16)
@@ -106,12 +106,12 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
         BENCH_NOPK(SPLIT_COLS LOG_DT) 는 TO_DATE(...) 조건이 붙는지 (README_TEST 시나리오 D 와 같은 확인)
   B6  스냅샷 일관성 (SCN):
         세션 1 (sqlplus):  EXEC PGMIG_BENCH.BENCH_CHURN_ACCT(900)       (15분 동안 이체)
-        세션 2 (PG):       ./pgmig.sh data     (ORA_USE_SCN=on)
+        세션 2 (PG):       ./pgmover.sh data   (ORA_USE_SCN=on)
         끝나면 PG:         SELECT sum(bal) FROM pgmig_bench.bench_acct;   = 200000000 x SCALE 이어야 함
         같은 걸 ORA_USE_SCN=off 로도 -> 합계가 어긋나는 게 정상 (청크마다 읽은 시점이 달라서)
         ora2pg 도 같은 방식으로 (25.x 는 기본으로 현재 SCN 사용, --no_start_scn 이면 끔)
   B7  undo 부족: undo_retention 을 짧게(예: 60) + CHURN + SCALE 크게 -> ORA-01555 가 나면
-        pgmig 가 그 청크를 실패로 남기고 재시도 가능한지 (조용히 다른 시점으로 읽지 않는지)
+        pgmover 가 그 청크를 실패로 남기고 재시도 가능한지 (조용히 다른 시점으로 읽지 않는지)
   B8  최소 권한: SELECT ANY DICTIONARY 없이 (ORA_DICT=all) 도 analyze 가 되는지, 빠지는 정보는 무엇인지
 
 [C. 운영 시나리오 — 해볼 만한 것]
@@ -123,14 +123,14 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
         UPDATE pgmig_bench.bench_big SET amount = amount + 0.01 WHERE id IN (17, 500000, 999999);
         UPDATE pgmig_bench.bench_text SET txt = txt || ' ' WHERE id = 30000;
         DELETE FROM pgmig_bench.bench_num WHERE id = 5000;
-        pgmig: ./pgmig.sh verify   /  ora2pg: -t TEST_COUNT, -t TEST_DATA   /  채점기: bench_fp.summary
+        pgmover: ./pgmover.sh verify   /  ora2pg: -t TEST_COUNT, -t TEST_DATA   /  채점기: bench_fp.summary
         (ora2pg TEST_DATA 는 기본 테이블당 DATA_VALIDATION_ROWS 행만 비교하므로 놓칠 수 있음 — 그 자체가 비교 포인트)
 
 
 4. 정답지 만들기 (이관 전에 한 번, 소스가 바뀌면 다시)
 ---------------------------------------------------------------------
   cd <작업 폴더>
-  sqlplus -s system/<비번>@//<IP>:1521/<PDB> @/path/pgmig/test/oracle/06_bench_fingerprint.sql
+  sqlplus -s system/<비번>@//<IP>:1521/<PDB> @/path/pgmover/test/oracle/06_bench_fingerprint.sql
   -> bench_fp_oracle.csv (테이블마다 걸린 초가 같이 출력됨. SCALE=1 이면 1~3분)
   "실패" 가 찍힌 테이블은 그 메시지 그대로 공유 (지표 SQL 이 그 타입/버전에서 안 되는 것)
   01 의 PGMIG_SRC 도 채점하려면 06 상단 DEFINE FP_OWNERS = "'PGMIG_BENCH','PGMIG_SRC'"
@@ -141,25 +141,25 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   시간은 단계별로 따로 잰다:  schema(DDL) / data / index+제약 / verify  (+ 전체)
   측정:  /usr/bin/time -f '%e 초  maxRSS %M KB' <명령>   또는 각 툴이 출력하는 시간
   매 실행 전 (테스트 DB 에서만):  오라클  ALTER SYSTEM FLUSH BUFFER_CACHE;
-  각 툴을 2번씩 돌려서 두 번째(또는 둘의 평균)를 기록. 순서를 번갈아 (pgmig -> ora2pg -> ora2pg -> pgmig)
+  각 툴을 2번씩 돌려서 두 번째(또는 둘의 평균)를 기록. 순서를 번갈아 (pgmover -> ora2pg -> ora2pg -> pgmover)
 
-5-1. pgmig
-  cp conf/pgmig.conf.bench conf/pgmig.conf; chmod 600 conf/pgmig.conf; vi conf/pgmig.conf   (SRC_DBSERVER)
-  ./pgmig.sh install
-  ./pgmig.sh analyze ; ./pgmig.sh report r_bench.txt       (WARN / ERROR / MANUAL 기록)
-  /usr/bin/time ./pgmig.sh schema
-  /usr/bin/time ./pgmig.sh data
-  /usr/bin/time ./pgmig.sh index
-  /usr/bin/time ./pgmig.sh verify
-  /usr/bin/time ./pgmig.sh fk
-  ./pgmig.sh view ; ./pgmig.sh report r_bench.txt
-  ./pgmig.sh status                                         (청크 평균 초 / 적재 행)
+5-1. pgmover
+  cp conf/pgmover.conf.bench conf/pgmover.conf; chmod 600 conf/pgmover.conf; vi conf/pgmover.conf   (SRC_DBSERVER)
+  ./pgmover.sh install
+  ./pgmover.sh analyze ; ./pgmover.sh report r_bench.txt   (WARN / ERROR / MANUAL 기록)
+  /usr/bin/time ./pgmover.sh schema
+  /usr/bin/time ./pgmover.sh data
+  /usr/bin/time ./pgmover.sh index
+  /usr/bin/time ./pgmover.sh verify
+  /usr/bin/time ./pgmover.sh fk
+  ./pgmover.sh view ; ./pgmover.sh report r_bench.txt
+  ./pgmover.sh status                                       (청크 평균 초 / 적재 행)
   (cleanup 은 채점 끝난 뒤. 채점은 데이터만 보므로 cleanup 전후 상관없음)
 
 5-2. ora2pg  — A: 기본(DBD::Oracle 로 읽어서 COPY) / B: oracle_fdw 로 적재 (같은 드라이버끼리 비교)
   vi bench/ora2pg.conf.bench        (ORACLE_HOME, ORACLE_DSN, PG_DSN/PG_PWD)
   C=bench/ora2pg.conf.bench
-  ora2pg -c $C -t SHOW_REPORT --estimate_cost > ora2pg_report.txt     (이관 난이도 리포트 — pgmig report 와 비교)
+  ora2pg -c $C -t SHOW_REPORT --estimate_cost > ora2pg_report.txt     (이관 난이도 리포트 — pgmover report 와 비교)
   ora2pg -c $C -t TABLE -o tables.sql -b ora2pg_out                    -> 테이블 / 인덱스 / 제약 / FK 파일이 따로 생김
   ls ora2pg_out/                                                       (파일 이름 확인)
   /usr/bin/time psql -d mig_ora2pg -f ora2pg_out/tables.sql            [schema]
@@ -172,7 +172,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   ora2pg -c $C -t SEQUENCE   -o seq.sql   -b ora2pg_out ; psql -d mig_ora2pg -f ora2pg_out/seq.sql
   ora2pg -c $C -t VIEW       -o view.sql  -b ora2pg_out ; psql -d mig_ora2pg -f ora2pg_out/view.sql 2>&1 | grep -c ERROR
   ora2pg -c $C -t FUNCTION,PROCEDURE,PACKAGE,TRIGGER -o plsql.sql -b ora2pg_out
-       psql -d mig_ora2pg -f ora2pg_out/plsql.sql 2>&1 | grep -c ERROR    (PL/SQL 변환 — pgmig 는 원본만 뽑는 부분)
+       psql -d mig_ora2pg -f ora2pg_out/plsql.sql 2>&1 | grep -c ERROR    (PL/SQL 변환 — pgmover 는 원본만 뽑는 부분)
   /usr/bin/time ora2pg -c $C -t TEST          > ora2pg_test.txt         [verify: 객체 수]
   /usr/bin/time ora2pg -c $C -t TEST_COUNT    > ora2pg_count.txt        [verify: 건수]
   /usr/bin/time ora2pg -c $C -t TEST_DATA     > ora2pg_data.txt         [verify: 값, 일부 행]
@@ -192,7 +192,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   SQL
   (JOBS=4 툴과 비교할 땐 "1세션 처리량 x 4" 가 대략의 상한. 오라클/네트워크가 먼저 막히면 그보다 낮음)
 
-5-4. (선택) ora_migrator (CYBERTEC, oracle_fdw 기반 — pgmig 와 같은 구조)
+5-4. (선택) ora_migrator (CYBERTEC, oracle_fdw 기반 — pgmover 와 같은 구조)
   github.com/cybertec-postgresql/db_migrator + ora_migrator 빌드 설치 (make && make install)
   CREATE EXTENSION oracle_fdw; CREATE EXTENSION db_migrator; CREATE EXTENSION ora_migrator;
   CREATE SERVER oracle ... (5-3 과 같음) ; CREATE USER MAPPING ...
@@ -205,7 +205,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
 ---------------------------------------------------------------------
   환경: 오라클 19c ____ (CPU/메모리) / PG ____ / 같은 서버? 네트워크 ____ / SCALE __ / JOBS 4
 
-  단계               pgmig     ora2pg(A)   ora2pg(B fdw)   fdw 맨손   ora_migrator
+  단계               pgmover   ora2pg(A)   ora2pg(B fdw)   fdw 맨손   ora_migrator
   schema(DDL)        _____     _____       _____           -          (전체만)
   data               _____     _____       _____           _____      _____
     BENCH_BIG 행/초  _____     _____       _____           _____
@@ -216,10 +216,10 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   PG 쪽 maxRSS(KB)   _____     _____
 
   행/초 = 테이블 행 수 / 그 테이블 적재 시간
-    pgmig (cleanup 전에):
+    pgmover (cleanup 전에):
       SELECT t.src_table, sum(k.rows) rows, round(extract(epoch FROM max(k.finished) - min(k.started))) sec,
              round(sum(k.rows) / nullif(extract(epoch FROM max(k.finished) - min(k.started)), 0)) rows_per_sec
-        FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id GROUP BY 1 ORDER BY 3 DESC;
+        FROM pgmover.tasks k JOIN pgmover.tables t ON t.id = k.table_id GROUP BY 1 ORDER BY 3 DESC;
     ora2pg: 로그의 테이블별 "... rows in ... sec" 줄
 
 
@@ -229,13 +229,13 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
   PGHOST=/tmp PGPORT=5432 PGUSER=postgres bash bench/test_fingerprint_pg.sh     -> PASS 29 / FAIL 0
 
 7-1. 설치 + 정답지 불러오기 (채점할 DB 마다)
-  for db in mig_pgmig mig_ora2pg mig_fdwraw; do
+  for db in mig_pgmover mig_ora2pg mig_fdwraw; do
     psql -d $db -f bench/fingerprint_pg.sql
     psql -d $db -c "TRUNCATE bench_fp.ora" -c "\copy bench_fp.ora FROM 'bench_fp_oracle.csv' CSV HEADER"
   done
 
 7-2. 채점
-  psql -d mig_pgmig  -c "SELECT * FROM bench_fp.summary('pgmig_bench')"
+  psql -d mig_pgmover  -c "SELECT * FROM bench_fp.summary('pgmig_bench')"
   psql -d mig_ora2pg -c "SELECT * FROM bench_fp.summary('pgmig_bench')"
   psql -d mig_fdwraw -c "SELECT * FROM bench_fp.summary('raw')"           (LIMIT TO 한 3개 테이블만 나옴, 나머지 MISSING)
   틀린 것만:
@@ -244,13 +244,13 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
     SELECT * FROM bench_fp.compare_objects('pgmig_bench');
     SELECT * FROM bench_fp.compare_sequences('pgmig_bench');
   타입 매핑 차이 (두 툴 결과를 diff):
-    psql -d mig_pgmig  -Atc "SELECT * FROM bench_fp.types('pgmig_bench')" > types_pgmig.txt
+    psql -d mig_pgmover  -Atc "SELECT * FROM bench_fp.types('pgmig_bench')" > types_pgmover.txt
     psql -d mig_ora2pg -Atc "SELECT * FROM bench_fp.types('pgmig_bench')" > types_ora2pg.txt
-    diff types_pgmig.txt types_ora2pg.txt
+    diff types_pgmover.txt types_ora2pg.txt
 
 7-3. DIFF 가 나면 어느 행인지 (예: bench_text.txt)
   지문은 컬럼 단위라 행을 직접 짚지 못함 -> 해당 테이블만 행 단위로 대조:
-  pgmig 가 깔려 있으면  ./pgmig.sh verify -> ./pgmig.sh diff <task>  (PK 단위)
+  pgmover 가 깔려 있으면  ./pgmover.sh verify -> ./pgmover.sh diff <task>  (PK 단위)
   아니면 oracle_fdw 로 소스를 붙여서 (5-3 의 stage) :
     SELECT id FROM stage.bench_text s FULL JOIN pgmig_bench.bench_text t USING (id)
      WHERE s.txt IS DISTINCT FROM t.txt LIMIT 20;
@@ -269,7 +269,7 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
 
 8. 기능 비교표 (5~7 결과로 채움)
 ---------------------------------------------------------------------
-  항목                                   pgmig          ora2pg         ora_migrator
+  항목                                   pgmover        ora2pg         ora_migrator
   테이블 / 컬럼 / 타입 매핑              (types diff)
   PK / UK(DEFERRABLE) / CHECK / FK       (compare_objects)
   인덱스 (함수기반 / LOCAL)
@@ -289,12 +289,12 @@ pgmig 실제 Oracle 19c 테스트 + 다른 툴(ora2pg 등)과 비교 가이드
 
 9. 해석할 때 주의
 ---------------------------------------------------------------------
-  - pgmig 와 ora2pg(B 방식), ora_migrator 는 모두 oracle_fdw 로 읽는다 -> oracle_fdw 변환 문제는 셋이 같이 틀림.
+  - pgmover 와 ora2pg(B 방식), ora_migrator 는 모두 oracle_fdw 로 읽는다 -> oracle_fdw 변환 문제는 셋이 같이 틀림.
     그래서 정답지는 툴/드라이버를 거치지 않고 오라클 안에서 계산한 06 을 쓴다 (한글은 UTF-8 바이트 MD5 로 비교).
     ora2pg(A 방식)는 DBD::Oracle 로 읽으므로 드라이버가 다르다 -> A 와 B 의 지문 차이가 곧 드라이버 차이.
-  - 지문은 "컬럼 전체 합" 이라 서로 상쇄되는 두 오류(이론상)는 못 잡음. 행 단위는 pgmig verify full / 7-3.
+  - 지문은 "컬럼 전체 합" 이라 서로 상쇄되는 두 오류(이론상)는 못 잡음. 행 단위는 pgmover verify full / 7-3.
   - CLOB 은 앞/뒤 1000자 해시 + 길이로 본다 (가운데만 바뀐 건 길이가 같으면 못 잡음). BLOB 은 앞 2000바이트 + 길이.
   - 속도는 소스/네트워크에 크게 좌우 — 같은 조건에서 상대 비교로만 쓰고, 절대값은 환경과 같이 적을 것.
-  - 기능 수(PL/SQL 변환 등)는 ora2pg 가 앞서는 게 정상. pgmig 의 비교 포인트는
+  - 기능 수(PL/SQL 변환 등)는 ora2pg 가 앞서는 게 정상. pgmover 의 비교 포인트는
     "청크 단위 전수 검증 -> PK 지목 -> 그 청크만 재이관 -> 검증 통과해야 cleanup" 정합성 루프와 폐쇄망 반입성.
   - 결과가 기대와 다르면 해당 명령 출력을 그대로 공유 (특히 analyze 의 ORA-, 06 의 "실패", 채점 DIFF 목록).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # =====================================================================
 # 무료 Oracle XE 컨테이너로 1회차 / 2회차(SCALE=1) 를 끝까지 돌리고 자동 채점
 #   ACCEPT_ORACLE_LICENSE=yes bash test/oracle/ci_run.sh <대상> [회차...]        (x86_64 + docker)
@@ -17,7 +17,7 @@ BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="${1:-}"; [ $# -gt 0 ] && shift
 ROUNDS=("$@"); [ ${#ROUNDS[@]} -gt 0 ] || ROUNDS=(1 2)
 OUT="${OUT:-$PWD/ora_ci_out}"
-C=pgmig_ora
+C=pgmover_ora
 die() { echo "[중단] $*" >&2; exit 1; }
 sec() { echo; echo "######## $*"; }
 
@@ -85,31 +85,31 @@ echo "버전 $VER / 문자셋 $CS"
 result INFO "소스" "Oracle $VER, $CS"
 echo 'GRANT EXECUTE ON SYS.DBMS_CRYPTO TO SYSTEM WITH GRANT OPTION;' | sysdba    # 채점기의 해시 함수용
 
-docker exec $C rm -rf /tmp/pgmig_oracle
-docker cp "$BASE/test/oracle" $C:/tmp/pgmig_oracle >/dev/null || die "테스트 파일 복사 실패"
+docker exec $C rm -rf /tmp/pgmover_oracle
+docker cp "$BASE/test/oracle" $C:/tmp/pgmover_oracle >/dev/null || die "테스트 파일 복사 실패"
 round() {   # 오라클 서버(컨테이너) 안에서 round.sh 실행
-  docker exec -i -e ORA_PW="$PW" -e ORA_CONN="//localhost:1521/$SVC" -e YES=1 -e KEEP_FREE_GB=2 -e WORK=/tmp/pgmig_round \
-    $C bash /tmp/pgmig_oracle/round.sh "$@"
+  docker exec -i -e ORA_PW="$PW" -e ORA_CONN="//localhost:1521/$SVC" -e YES=1 -e KEEP_FREE_GB=2 -e WORK=/tmp/pgmover_round \
+    $C bash /tmp/pgmover_oracle/round.sh "$@"
 }
 
 # ---------------------------------------------------------------- oracle_fdw
 sec "oracle_fdw + Instant Client $CLIENT"
-rm -rf "$OUT/../pgmig_fdw"
-bash "$BASE/fdw/download.sh" --client $CLIENT --out "$OUT/../pgmig_fdw" --accept-oracle-license || die "Instant Client 받기 실패"
-sudo bash "$OUT/../pgmig_fdw/build.sh" --pg-config "$PG_CONFIG" || die "oracle_fdw 빌드 실패"
+rm -rf "$OUT/../pgmover_fdw"
+bash "$BASE/fdw/download.sh" --client $CLIENT --out "$OUT/../pgmover_fdw" --accept-oracle-license || die "Instant Client 받기 실패"
+sudo bash "$OUT/../pgmover_fdw/build.sh" --pg-config "$PG_CONFIG" || die "oracle_fdw 빌드 실패"
 
 # ---------------------------------------------------------------- 이관 + 채점
-M="$BASE/pgmig.sh"
+M="$BASE/pgmover.sh"
 make_conf() {   # $1=견본 $2=DB [추가 줄...]
   local tpl=$1 db=$2; shift 2
   { grep -vE '^(PGHOST|PGPORT|PGUSER|PGDATABASE|SRC_DBSERVER)=' "$BASE/conf/$tpl"
     printf 'PGHOST=%s\nPGPORT=%s\nPGUSER=%s\nPGDATABASE=%s\nSRC_DBSERVER=//localhost:1521/%s\n' "$PGHOST" "$PGPORT" "$PGUSER" "$db" "$SVC"
     printf '%s\n' "$@"; } >"$OUT/$db.conf"
-  chmod 600 "$OUT/$db.conf"; export PGMIG_CONF="$OUT/$db.conf"
+  chmod 600 "$OUT/$db.conf"; export PGMOVER_CONF="$OUT/$db.conf"
   "${P[@]}" -d postgres -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db TEMPLATE template0 ENCODING 'UTF8'"
 }
 q() { "${P[@]}" -d "$DB" -At -c "$1"; }
-step() { echo "--- pgmig $*"; "$M" "$@"; }
+step() { echo "--- pgmover $*"; "$M" "$@"; }
 expect0() { local n; n=$(q "$2") || n="조회 실패"; if [ "$n" = 0 ]; then result PASS "$1" "0"; else result FAIL "$1" "$n"; [ -z "${3:-}" ] || q "$3"; fi; }
 
 grade() {   # grade <이름> <PG스키마> <오라클스키마> <무시할 것 SQL 조건>
@@ -119,7 +119,7 @@ grade() {   # grade <이름> <PG스키마> <오라클스키마> <무시할 것 S
 }
 load_fp() {
   "${P[@]}" -d "$DB" -f "$BASE/bench/fingerprint_pg.sql"
-  docker cp $C:/tmp/pgmig_round/bench_fp_oracle.csv "$OUT/$DB.fp.csv" >/dev/null || die "정답지 복사 실패"
+  docker cp $C:/tmp/pgmover_round/bench_fp_oracle.csv "$OUT/$DB.fp.csv" >/dev/null || die "정답지 복사 실패"
   "${P[@]}" -d "$DB" -c "TRUNCATE bench_fp.ora" -c "\\copy bench_fp.ora FROM '$OUT/$DB.fp.csv' CSV HEADER" || die "정답지 읽기 실패"
 }
 
@@ -127,13 +127,13 @@ round1() {
   DB=ci_round1
   sec "1회차 (변환 기능) 적재"; round load 1 || die "1회차 적재 실패"
   sec "1회차 이관"
-  make_conf pgmig.conf.oracle-test $DB
+  make_conf pgmover.conf.oracle-test $DB
   step install && step analyze && step schema || die "1회차 install/analyze/schema 실패"
   # 0x00 이 든 NULL_CHAR 만 실패하는 게 정상 -> ORA_STRIP_ZEROS=on 으로 재시도
   step data
-  expect0 "1회차: NULL_CHAR 외에 실패한 청크" "SELECT count(*) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE k.status <> 'done' AND t.src_table <> 'NULL_CHAR'" \
-    "SELECT t.src_table, left(k.error, 300) FROM pgmig.tasks k JOIN pgmig.tables t ON t.id = k.table_id WHERE k.status <> 'done'"
-  echo 'ORA_STRIP_ZEROS=on' >>"$PGMIG_CONF"
+  expect0 "1회차: NULL_CHAR 외에 실패한 청크" "SELECT count(*) FROM pgmover.tasks k JOIN pgmover.tables t ON t.id = k.table_id WHERE k.status <> 'done' AND t.src_table <> 'NULL_CHAR'" \
+    "SELECT t.src_table, left(k.error, 300) FROM pgmover.tasks k JOIN pgmover.tables t ON t.id = k.table_id WHERE k.status <> 'done'"
+  echo 'ORA_STRIP_ZEROS=on' >>"$PGMOVER_CONF"
   step data || result FAIL "1회차: data 재실행" "실패"
   step index; step verify || result FAIL "1회차: verify" "불일치"
   step fk; step view; step viewcheck
@@ -142,8 +142,8 @@ round1() {
   grep -E '\| (FAIL|SKIP)$' "$OUT/$DB.check.txt"
   result INFO "1회차: 객체/값 확인" "PASS $(grep -c '| PASS$' "$OUT/$DB.check.txt") / FAIL $(grep -c '| FAIL$' "$OUT/$DB.check.txt") / SKIP $(grep -c '| SKIP$' "$OUT/$DB.check.txt")"
   if grep -q '| PASS$' "$OUT/$DB.check.txt" && ! grep -q '| FAIL$' "$OUT/$DB.check.txt"; then result PASS "1회차: check_result" "FAIL 없음"; else result FAIL "1회차: check_result" "위 FAIL 확인"; fi
-  expect0 "1회차: 뷰 결과 다름 (V_DUAL 은 SYSDATE 라 제외)" "SELECT count(*) FROM pgmig.views WHERE v_status IN ('mismatch', 'error') AND tgt_view <> 'v_dual'" \
-    "SELECT tgt_view, v_status, left(v_note, 300) FROM pgmig.views WHERE v_status IN ('mismatch', 'error')"
+  expect0 "1회차: 뷰 결과 다름 (V_DUAL 은 SYSDATE 라 제외)" "SELECT count(*) FROM pgmover.views WHERE v_status IN ('mismatch', 'error') AND tgt_view <> 'v_dual'" \
+    "SELECT tgt_view, v_status, left(v_note, 300) FROM pgmover.views WHERE v_status IN ('mismatch', 'error')"
   load_fp
   # 일부러 뺀 테이블과 0x00 을 지운 컬럼은 다른 게 정상
   grade "1회차" app PGMIG_SRC "(status = 'MISSING_TAB' AND tab IN ('cust_addr', 'rowid_ref', 'emp_dup', 'colcase', 'tmp_backup_emp', 'mv_dept_sal')) OR (tab = 'null_char' AND col = 'txt')"
@@ -185,17 +185,17 @@ round2() {
   DB=ci_round2
   sec "2회차 (정확도, SCALE=1) 적재"; round load 2 1 || die "2회차 적재 실패"
   sec "2회차 이관"
-  make_conf pgmig.conf.bench $DB
+  make_conf pgmover.conf.bench $DB
   step install && step analyze && step schema || die "2회차 install/analyze/schema 실패"
   step data || result FAIL "2회차: data" "실패한 청크 있음"
   step index; step verify || result FAIL "2회차: verify" "불일치"
   step fk; step view; step viewcheck
   step report "$OUT/$DB.report.txt" >/dev/null
-  expect0 "2회차: 실패한 DDL" "SELECT count(*) FROM pgmig.ddl WHERE status = 'failed'" "SELECT object, left(error, 300) FROM pgmig.ddl WHERE status = 'failed'"
-  expect0 "2회차: 생성 실패한 뷰 (PL/SQL 함수를 쓰는 V_B_FUNC 제외)" "SELECT count(*) FROM pgmig.views WHERE status = 'failed' AND tgt_view <> 'v_b_func'" \
-    "SELECT tgt_view, left(error, 300) FROM pgmig.views WHERE status = 'failed'"
-  expect0 "2회차: 뷰 결과 다름" "SELECT count(*) FROM pgmig.views WHERE v_status IN ('mismatch', 'error')" \
-    "SELECT tgt_view, v_status, left(v_note, 300) FROM pgmig.views WHERE v_status IN ('mismatch', 'error')"
+  expect0 "2회차: 실패한 DDL" "SELECT count(*) FROM pgmover.ddl WHERE status = 'failed'" "SELECT object, left(error, 300) FROM pgmover.ddl WHERE status = 'failed'"
+  expect0 "2회차: 생성 실패한 뷰 (PL/SQL 함수를 쓰는 V_B_FUNC 제외)" "SELECT count(*) FROM pgmover.views WHERE status = 'failed' AND tgt_view <> 'v_b_func'" \
+    "SELECT tgt_view, left(error, 300) FROM pgmover.views WHERE status = 'failed'"
+  expect0 "2회차: 뷰 결과 다름" "SELECT count(*) FROM pgmover.views WHERE v_status IN ('mismatch', 'error')" \
+    "SELECT tgt_view, v_status, left(v_note, 300) FROM pgmover.views WHERE v_status IN ('mismatch', 'error')"
   load_fp
   # TIMESTAMP(9) 가 마이크로초로 반올림되며 자정을 넘는 행 (19c 에서도 같은 결과)
   grade "2회차" pgmig_bench PGMIG_BENCH "tab = 'bench_time' AND col = 't9'"
@@ -208,11 +208,11 @@ round2() {
   local x list=""
   for x in BIG WIDE LOB PART NOPK CHARPK NUM TIME% ACCT PARENT CHILD IDENT; do list+="${list:+,}PGMIG_BENCH.BENCH_$x"; done
   DB=ci_nchar_off
-  make_conf pgmig.conf.bench $DB "ORA_NCHAR=off" "EXCLUDE_TABLES='$list'" "SPLIT_COLS="
+  make_conf pgmover.conf.bench $DB "ORA_NCHAR=off" "EXCLUDE_TABLES='$list'" "SPLIT_COLS="
   step install && step analyze && step schema && step data && step verify
   load_fp; nchar_rows
   result INFO "ORA_NCHAR=off: 원본과 달라진 행 (NVARCHAR2/NCHAR)" "$(q "SELECT count(*) FILTER (WHERE pg_ok IS NOT TRUE) || ' / ' || count(*) FROM bench_fp.nchar_rows")"
-  result INFO "ORA_NCHAR=off: verify 가 찾은 불일치 청크" "$(q "SELECT count(*) FROM pgmig.tasks WHERE v_status <> 'ok'")"
+  result INFO "ORA_NCHAR=off: verify 가 찾은 불일치 청크" "$(q "SELECT count(*) FROM pgmover.tasks WHERE v_status <> 'ok'")"
   result INFO "ORA_NCHAR=off: 채점기가 찾은 불일치" "$(q "SELECT coalesce(string_agg(col || ':' || metric, ' '), '없음') FROM bench_fp.compare('pgmig_bench', 'PGMIG_BENCH') WHERE tab = 'bench_text' AND status = 'DIFF'")"
 }
 

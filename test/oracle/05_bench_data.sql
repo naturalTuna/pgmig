@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
--- pgmig 벤치마크 / 툴 비교용 오라클 데이터  (PGMIG_BENCH 스키마)
+-- pgmover 벤치마크 / 툴 비교용 오라클 데이터  (PGMIG_BENCH 스키마)
 --   01_oracle_testdata.sql 이 "기능별 성공/실패 케이스" 라면,
 --   이 파일은 "여러 툴로 같은 데이터를 옮겨서 속도와 정확도를 비교" 하기 위한 데이터.
 --
@@ -53,7 +53,7 @@ BEGIN
     EXECUTE IMMEDIATE 'CREATE USER PGMIG_READER IDENTIFIED BY "Pgmig_2026"';
     DBMS_OUTPUT.PUT_LINE('  created PGMIG_READER');
   END IF;
-  -- pgmig / ora2pg / ora_migrator 공통 읽기 계정 (ORA_USE_SCN / ora2pg SCN 읽기용 FLASHBACK 포함)
+  -- pgmover / ora2pg / ora_migrator 공통 읽기 계정 (ORA_USE_SCN / ora2pg SCN 읽기용 FLASHBACK 포함)
   EXECUTE IMMEDIATE 'GRANT CREATE SESSION, SELECT ANY TABLE, SELECT ANY DICTIONARY, SELECT ANY SEQUENCE, FLASHBACK ANY TABLE TO PGMIG_READER';
 END;
 /

@@ -1,4 +1,4 @@
-# pgmig 설정 (bash 문법). 실행할 때마다 다시 읽음 -> 값 고치고 같은 명령 다시 실행하면 적용. 복사해서 conf/pgmig.conf 로 저장. 비밀번호가 들어가니 chmod 600
+# pgmover 설정 (bash 문법). 실행할 때마다 다시 읽음 -> 값 고치고 같은 명령 다시 실행하면 적용. 복사해서 conf/pgmover.conf 로 저장. 비밀번호가 들어가니 chmod 600
 
 # ---- target PostgreSQL (psql 표준 환경변수. superuser 로 접속) ----
 PGHOST=/tmp
@@ -32,8 +32,8 @@ CHUNK_ROWS=500000      # 숫자/문자 PK(복합 PK 는 선두 컬럼) 테이블
                        # 중복/NULL 있어도 됨 (NULL 은 첫 청크). schema(청크 계획) 전에 설정
 VERIFY_MODE=full       # full = 건수 + 전 컬럼 해시 (소스를 한 번 더 읽음) / count = 건수만
 PROGRESS_SEC=5
-#LOG_DIR=/var/log/pgmig # 실행 로그(pgmig_YYYYMMDD.log) 위치. 기본은 실행한 위치의 pgmig_log. 상대 경로도 됨
-#PGMIG_LANG=en         # 화면 언어 ko | en (기본: 로케일이 UTF-8 이면 ko, 아니면 en)
+#LOG_DIR=/var/log/pgmover # 실행 로그(pgmover_YYYYMMDD.log) 위치. 기본은 실행한 위치의 pgmover_log. 상대 경로도 됨
+#PGMOVER_LANG=en       # 화면 언어 ko | en (기본: 로케일이 UTF-8 이면 ko, 아니면 en)
 
 # ---- 마감 (매일 정해진 시간만 이관할 때. data/verify/repair/sync/run 에 적용, 명령행 옵션이 우선) ----
 #UNTIL=04:00           # 이 시각까지 (지난 시각이면 다음 날). 명령행: --until 04:00

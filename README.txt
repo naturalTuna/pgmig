@@ -1,15 +1,16 @@
-pgmig v1.2.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
+pgmover v1.3.0 - FDW 기반 anyDB -> PostgreSQL 마이그레이션 툴
 =====================================================================
 
 target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 청크 단위로 정합성을 검증한 뒤, 툴 흔적을 전부 지우는 방식.
+v1.2.0 까지의 이름은 pgmig. 옛 이름(pgmig.sh, conf/pgmig.conf, PGMIG_LANG)으로도 실행됨.
 
   설치(install) -> 이관(data) -> 검증(verify) -> 삭제(cleanup)
 
 - target PostgreSQL: 15 ~ 19 (EOL 된 14 이하는 테스트하지 않음)
 - 실행에 필요한 것: bash, psql 뿐 (python/perl 의존성 없음 -> 폐쇄망에 그대로 반입)
   오라클 소스면 PG 서버에 oracle_fdw 도 필요 -> fdw/ 스크립트로 준비 (2장)
-- 로직은 전부 target DB 안의 pgmig 스키마(PL/pgSQL)에 들어감 -> cleanup 하면 같이 사라짐
+- 로직은 전부 target DB 안의 pgmover 스키마(PL/pgSQL)에 들어감 -> cleanup 하면 같이 사라짐
 - 소스 종류별 차이는 sql/src_<type>.sql 플러그인으로 분리
     oracle   : 실사용 대상 (oracle_fdw). Oracle 19c -> PostgreSQL 18 로 검증 (7장)
     postgres : selftest 용 (postgres_fdw)
@@ -26,12 +27,12 @@ target PostgreSQL 에 FDW 를 잠깐 설치해서 데이터를 끌어오고,
 
 1. 구성
 ---------------------------------------------------------------------
-pgmig.sh                        CLI
+pgmover.sh                      CLI
 CHANGELOG.txt                   버전별 변경 내역
 manifest.json                   지원 PG 범위, 필요한 rpm (pg_project 의 pg_download.sh 가 읽음)
 docs/                           가이드, 구조, 비교, AI 안내서
-conf/pgmig.conf.example         설정 예시
-conf/pgmig.conf.oracle-test, .bench, .round3   오라클 테스트 1 / 2 / 3회차용 설정
+conf/pgmover.conf.example       설정 예시
+conf/pgmover.conf.oracle-test, .bench, .round3   오라클 테스트 1 / 2 / 3회차용 설정
 sql/core.sql                    공통부 (DDL 큐, 청크 태스크, 이관/검증 워커, diff, 수동 가이드)
 sql/src_oracle.sql              Oracle 플러그인 (딕셔너리 수집, 타입/식/파티션/뷰 변환)
 sql/src_postgres.sql            PostgreSQL 플러그인 (selftest 용)
@@ -51,18 +52,18 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 2. 사전 준비 (Oracle 소스)
 ---------------------------------------------------------------------
-[pgmig 받기]
-  https://github.com/naturalTuna/pgmig/releases 에서 pgmig-<버전>.tar.gz 와 .sha256 을 받아 같은 폴더에 두고
-    sha256sum -c pgmig-<버전>.tar.gz.sha256 && tar xzf pgmig-<버전>.tar.gz
+[pgmover 받기]
+  https://github.com/naturalTuna/pgmover/releases 에서 pgmover-<버전>.tar.gz 와 .sha256 을 받아 같은 폴더에 두고
+    sha256sum -c pgmover-<버전>.tar.gz.sha256 && tar xzf pgmover-<버전>.tar.gz
   버전을 올릴 때: SQL 은 install 때 DB 안에 설치되므로 파일만 바꾸면 적용되지 않음
     -> 진행 중인 이관은 쓰던 버전으로 끝내고, 새 이관(새 DB 또는 cleanup 후 install)부터 새 버전 사용
 
 [target PG 서버]
   oracle_fdw 와 Oracle Instant Client 가 필요. fdw/ 스크립트로 준비 (이미 설치돼 있으면 그대로 쓰면 됨)
     1) 인터넷 되는 서버:  bash fdw/download.sh                 (소스가 11.2 ~ 18c 면 --client 19)
-                          -> pgmig_fdw/ 폴더 생성. 통째로 PG 서버에 옮김
-    2) PG 서버:           bash pgmig_fdw/build.sh --pg-config <PG설치경로>/bin/pg_config
-    3) 다 끝나고 제거:    pgmig.sh cleanup 후  bash pgmig_fdw/remove.sh --pg-config <PG설치경로>/bin/pg_config
+                          -> pgmover_fdw/ 폴더 생성. 통째로 PG 서버에 옮김
+    2) PG 서버:           bash pgmover_fdw/build.sh --pg-config <PG설치경로>/bin/pg_config
+    3) 다 끝나고 제거:    pgmover.sh cleanup 후  bash pgmover_fdw/remove.sh --pg-config <PG설치경로>/bin/pg_config
   - PG 서버에 필요한 것: gcc make unzip libaio (--client 19 는 libnsl 도), PG 헤더와 pg_config
   - Instant Client 는 PG 라이브러리 폴더 안에 설치하고 경로를 oracle_fdw.so 에 기록
     -> LD_LIBRARY_PATH / ldconfig 설정, PG 재시작 필요 없음
@@ -81,29 +82,29 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 3. 사용법
 ---------------------------------------------------------------------
-  cp conf/pgmig.conf.example conf/pgmig.conf ; chmod 600 conf/pgmig.conf ; vi conf/pgmig.conf
+  cp conf/pgmover.conf.example conf/pgmover.conf ; chmod 600 conf/pgmover.conf ; vi conf/pgmover.conf
 
-  ./pgmig.sh install       # 확장/서버/유저매핑/pgmig 스키마 설치 + 접속 테스트
-  ./pgmig.sh analyze       # 소스 딕셔너리 수집, 타입 매핑, 이슈 점검
-  ./pgmig.sh report        # <- 여기서 리포트의 ERROR/WARN/MANUAL 을 먼저 읽어볼 것
-  ./pgmig.sh schema        # target 테이블/파티션 생성(인덱스/제약 없이), 청크 계획
-  ./pgmig.sh data          # 병렬 이관. 실패하면 원인 해결 후 다시 실행 (실패분만 재시도)
-  ./pgmig.sh index         # PK/UK/인덱스/CHECK/시퀀스/default/identity/코멘트 + ANALYZE
-  ./pgmig.sh verify        # 정합성 검증 (기본 full)
-  ./pgmig.sh diff 12       # 불일치 청크(태스크 12)에서 어떤 PK 가 다른지
-  ./pgmig.sh repair        # 불일치 청크만 삭제 후 재이관 + 재검증
-  ./pgmig.sh fk            # FK 생성
-  ./pgmig.sh view          # 뷰 변환 + 생성 시도 (의존 순서 자동, 실패분은 수동 가이드)
-  ./pgmig.sh viewcheck     # 만든 뷰의 결과를 오라클 뷰와 비교 (건수 + 전 행 해시, 다르면 예시 행 표시)
-  ./pgmig.sh report r.txt  # 최종 리포트 r.txt + 수동 작업 폴더 r_manual/
-  ./pgmig.sh resolved 85   # 실패 DDL #85 를 수동으로 처리했다고 표시
-  ./pgmig.sh cleanup       # 전 청크 검증 OK 일 때만 삭제됨 (최종 리포트 자동 저장)
-  ./pgmig.sh sync          # 이관 기간 중 소스 변경분 반영 (4-(7) 참고)
+  ./pgmover.sh install     # 확장/서버/유저매핑/pgmover 스키마 설치 + 접속 테스트
+  ./pgmover.sh analyze     # 소스 딕셔너리 수집, 타입 매핑, 이슈 점검
+  ./pgmover.sh report      # <- 여기서 리포트의 ERROR/WARN/MANUAL 을 먼저 읽어볼 것
+  ./pgmover.sh schema      # target 테이블/파티션 생성(인덱스/제약 없이), 청크 계획
+  ./pgmover.sh data        # 병렬 이관. 실패하면 원인 해결 후 다시 실행 (실패분만 재시도)
+  ./pgmover.sh index       # PK/UK/인덱스/CHECK/시퀀스/default/identity/코멘트 + ANALYZE
+  ./pgmover.sh verify      # 정합성 검증 (기본 full)
+  ./pgmover.sh diff 12     # 불일치 청크(태스크 12)에서 어떤 PK 가 다른지
+  ./pgmover.sh repair      # 불일치 청크만 삭제 후 재이관 + 재검증
+  ./pgmover.sh fk          # FK 생성
+  ./pgmover.sh view        # 뷰 변환 + 생성 시도 (의존 순서 자동, 실패분은 수동 가이드)
+  ./pgmover.sh viewcheck   # 만든 뷰의 결과를 오라클 뷰와 비교 (건수 + 전 행 해시, 다르면 예시 행 표시)
+  ./pgmover.sh report r.txt  # 최종 리포트 r.txt + 수동 작업 폴더 r_manual/
+  ./pgmover.sh resolved 85   # 실패 DDL #85 를 수동으로 처리했다고 표시
+  ./pgmover.sh cleanup     # 전 청크 검증 OK 일 때만 삭제됨 (최종 리포트 자동 저장)
+  ./pgmover.sh sync        # 이관 기간 중 소스 변경분 반영 (4-(7) 참고)
 
   data / verify / repair / sync / run 에 마감 옵션:  --until 04:00 | --max-minutes 180 | --stop-before 15
   (매일 정해진 시간만 이관하는 법은 4-(7))
 
-  한 번에:  ./pgmig.sh run    (cleanup 직전까지. 검증 실패 시 FK 전에 멈춤)
+  한 번에:  ./pgmover.sh run  (cleanup 직전까지. 검증 실패 시 FK 전에 멈춤)
   설정은 명령마다 다시 읽음 -> conf 고치고 같은 명령 다시 실행하면 적용 (예: ORA_STRIP_ZEROS)
   index / fk / view 는 다시 실행하면 실패한 것만 재시도
 
@@ -117,16 +118,16 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 3-1. 로그 / 화면 언어 / 오류 번호
 ---------------------------------------------------------------------
-  로그      실행한 위치의 pgmig_log/pgmig_YYYYMMDD.log 에 이어서 기록. 위치는 conf 의 LOG_DIR, 끄려면 --no-log
+  로그      실행한 위치의 pgmover_log/pgmover_YYYYMMDD.log 에 이어서 기록. 위치는 conf 의 LOG_DIR, 끄려면 --no-log
             서버 언어와 상관없이 보이도록 항상 영어. cleanup 해도 남음
             시작·종료(종료 코드, 걸린 시간), 단계별 결과, 실패한 청크 / DDL / 뷰, SQL 오류 원문
             비밀번호와 데이터 값은 남기지 않음 (SQL 오류의 DETAIL 은 빼고, 따옴표 안의 값은 *** 로 가림)
             SQL 오류 원문은 DB 의 lc_messages 언어를 따름
-  언어      로케일이 UTF-8 이면 한국어, 아니면 영어. --lang ko|en 또는 PGMIG_LANG 으로 지정 (fdw/ 스크립트는 PGMIG_LANG 만)
+  언어      로케일이 UTF-8 이면 한국어, 아니면 영어. --lang ko|en 또는 PGMOVER_LANG 으로 지정 (fdw/ 스크립트는 PGMOVER_LANG 만)
             리포트와 수동 작업 가이드는 한국어만 있음
-  오류 번호 PGMIG-1xxx 접속·설치 환경 / 2xxx 설정·옵션 / 3xxx 이관 / 4xxx 검증 / 5xxx DDL·뷰 / 9001 SQL 오류 원문
+  오류 번호 PGMOVER-1xxx 접속·설치 환경 / 2xxx 설정·옵션 / 3xxx 이관 / 4xxx 검증 / 5xxx DDL·뷰 / 9001 SQL 오류 원문
 
-  예)  2027-01-02 01:44:04 [2067] ERROR PGMIG-4001 2 chunks mismatched or not verified.  show rows: diff <task>   reload: repair
+  예)  2027-01-02 01:44:04 [2067] ERROR PGMOVER-4001 2 chunks mismatched or not verified.  show rows: diff <task>   reload: repair
 
 
 4. 정합성을 어떻게 보장하나
@@ -168,8 +169,8 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 
 (7) 큰 테이블을 매일 정해진 시간씩 나눠 이관 (예: 매일 01:00~04:00, 몇 주간)
     [마감 시각 graceful stop]
-      ./pgmig.sh data --until 04:00                 04:00 마감 (지난 시각이면 다음 날 04:00)
-      ./pgmig.sh data --max-minutes 180             지금부터 3시간
+      ./pgmover.sh data --until 04:00               04:00 마감 (지난 시각이면 다음 날 04:00)
+      ./pgmover.sh data --max-minutes 180           지금부터 3시간
       conf 로 고정: UNTIL=04:00 / MAX_MINUTES=180, STOP_BEFORE_MIN=15
       - 마감 STOP_BEFORE_MIN 분 전(기본 10)부터는 새 청크를 시작하지 않음
       - 그 테이블 청크 평균 소요시간 안에 마감 전까지 못 끝낼 청크도 시작하지 않음
@@ -179,7 +180,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       - 청크 하나가 마감 여유(STOP_BEFORE_MIN)보다 오래 걸리면 마감을 넘길 수 있음
         -> status 의 "청크 평균(초)" 보고 CHUNK_ROWS 를 줄이거나 STOP_BEFORE_MIN 을 늘릴 것
       - status 에 남은 청크 / 청크 평균 소요 / 남은 적재 예상 시간(분) 표시
-      cron 예)  0 1 * * * cd /opt/pgmig && ./pgmig.sh data --until 04:00 >> data_$(date +\%m\%d).log 2>&1
+      cron 예)  0 1 * * * cd /opt/pgmover && ./pgmover.sh data --until 04:00 >> data_$(date +\%m\%d).log 2>&1
 
     [PK 로 나눌 수 없는 큰 테이블: 분할 컬럼 지정]   (PK 없음, 한글로 시작하는 문자 PK, NVARCHAR2 PK 등)
       SPLIT_COLS='HR.ACCESS_LOG:LOG_TIME,HR.EVENTS:SEQ_NO'     (SCHEMA.TABLE:컬럼, 소스 이름 기준)
@@ -196,7 +197,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
       - 행이 다른 청크로 옮겨가는 UPDATE(분할 컬럼 값 변경)도 sync 의 verify/redo 가 양쪽 청크를 다 맞춤
 
     [이관 기간 중 소스 변경분: sync]
-      ./pgmig.sh sync [--until 04:00]
+      ./pgmover.sh sync [--until 04:00]
         1) 범위 밖 신규 행: 적재가 끝난 마지막 청크(상한 없음)를 "target 에 적재된 최대값 다음"에서 닫고,
            그 뒤를 새 청크로 추가 (신규 행이 많으면 CHUNK_ROWS 단위로 여러 개)
            -> 신규 행만 가져옴 (마지막 청크 전체를 다시 넣지 않음). 문자 컬럼으로 나눈 테이블은 제외 -> 4) 로 반영
@@ -230,7 +231,7 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
     - PK 없는 테이블은 diff 불가. 청크 분할은 SPLIT_COLS 로 컬럼을 지정했을 때만 (아니면 통째로 이관·검증·재이관)
     - 문자 PK(VARCHAR2/CHAR)는 양쪽 모두 바이트 순서로 비교해서 나눔. 경계값은 ASCII 만 사용
       한글로만 시작하는 PK, NVARCHAR2, NLS_COMP 가 BINARY 가 아닌 소스는 1청크 (대형이면 WARN -> SPLIT_COLS 지정)
-      DB 정렬이 C 가 아니면 verify/repair 전에 임시 인덱스 pgmig_tx_<번호> 를 만듦 (디스크 여유 필요, cleanup 이 지움)
+      DB 정렬이 C 가 아니면 verify/repair 전에 임시 인덱스 pgmover_tx_<번호> 를 만듦 (디스크 여유 필요, cleanup 이 지움)
       sync 때 신규 행은 해당 청크를 통째로 다시 옮겨서 반영 (숫자/날짜처럼 새 청크로 분리하지 않음)
     - repair 는 FK/트리거를 끈 상태(session_replication_role=replica)로 지웠다 다시 넣음
       -> 끝나고 관련 FK 의 고아 행을 자동 검사해서 있으면 WARN + 이슈 기록 (차단은 안 함)
@@ -314,9 +315,9 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 6. 다른 도구와 비교
 ---------------------------------------------------------------------
   실측 (Oracle 19.3 -> PostgreSQL 18.7, 14테이블 3,167만 행, 병렬 4, 각 1회)
-    데이터 적재    pgmig 53초   / ora2pg 25.0 기본 방식 약 447초 (oracle_fdw 방식은 안 재봄)
-    전 행 값 검증  pgmig 51초   / ora2pg 안 재봄
-    PL/SQL         pgmig 는 원본만 추출 / ora2pg 는 변환해 줌 <- ora2pg 가 나음
+    데이터 적재    pgmover 53초   / ora2pg 25.0 기본 방식 약 447초 (oracle_fdw 방식은 안 재봄)
+    전 행 값 검증  pgmover 51초   / ora2pg 안 재봄
+    PL/SQL         pgmover 는 원본만 추출 / ora2pg 는 변환해 줌 <- ora2pg 가 나음
   조건, 값 보존 차이, pgloader 실측, ora_migrator / AWS DMS 와의 기능 비교: docs/comparison.txt
 
 
@@ -379,21 +380,21 @@ test/oracle/05,06 + bench/      실제 오라클로 다른 툴(ora2pg 등)과 �
 8. 소스 DB 추가하는 법 (DB2, MSSQL, MySQL ... 지금은 오라클만 지원)
 ---------------------------------------------------------------------
 sql/src_<type>.sql 에 아래 4개만 구현하면 core 는 그대로 씀.
-  PROCEDURE pgmig.src_<type>_catalog()                   pgmig.tables/columns/constraints/indexes/sequences/
+  PROCEDURE pgmover.src_<type>_catalog()                 pgmover.tables/columns/constraints/indexes/sequences/
                                                          partitions/comments/views/issues 채우기
-  FUNCTION  pgmig.src_<type>_stage_sql(table_id) text    CREATE FOREIGN TABLE pgmig_stage.t<id> ... 문 반환
-  FUNCTION  pgmig.src_<type>_stats(table_id, col, from, kind)    (lo, hi, cnt) 반환. from 이 있으면 col >= from 범위만
-  FUNCTION  pgmig.src_<type>_count(table_id, col, lo, hi, kind)  bigint 반환
-    kind: NULL(숫자 PK) / num / time(lo/hi 는 epoch 초) / text(lo/hi 는 pgmig.tbounds 의 id). 범위는 pgmig.cond(col, lo, hi, kind) 와 같아야 함
-  (선택) FUNCTION pgmig.src_<type>_bounds(table_id, col, n, kind)  numeric[] 분위수 경계 (없으면 균등 분할)
-         FUNCTION pgmig.src_<type>_tbounds(table_id, col, n)       text[] 문자 PK 분위수 경계 (없으면 1청크)
-         FUNCTION pgmig.src_<type>_chunk_sql(tasks)                청크 전용 foreign table (FDW 가 조건을 소스로 못 보낼 때)
-         FUNCTION pgmig.src_<type>_view_sql(view_id)               소스 뷰를 읽는 foreign table (없으면 viewcheck 안 됨)
-그리고 pgmig.sh 의 cmd_install 에 CREATE SERVER 옵션 한 줄 추가.
+  FUNCTION  pgmover.src_<type>_stage_sql(table_id) text  CREATE FOREIGN TABLE pgmover_stage.t<id> ... 문 반환
+  FUNCTION  pgmover.src_<type>_stats(table_id, col, from, kind)  (lo, hi, cnt) 반환. from 이 있으면 col >= from 범위만
+  FUNCTION  pgmover.src_<type>_count(table_id, col, lo, hi, kind)  bigint 반환
+    kind: NULL(숫자 PK) / num / time(lo/hi 는 epoch 초) / text(lo/hi 는 pgmover.tbounds 의 id). 범위는 pgmover.cond(col, lo, hi, kind) 와 같아야 함
+  (선택) FUNCTION pgmover.src_<type>_bounds(table_id, col, n, kind)  numeric[] 분위수 경계 (없으면 균등 분할)
+         FUNCTION pgmover.src_<type>_tbounds(table_id, col, n)     text[] 문자 PK 분위수 경계 (없으면 1청크)
+         FUNCTION pgmover.src_<type>_chunk_sql(tasks)              청크 전용 foreign table (FDW 가 조건을 소스로 못 보낼 때)
+         FUNCTION pgmover.src_<type>_view_sql(view_id)             소스 뷰를 읽는 foreign table (없으면 viewcheck 안 됨)
+그리고 pgmover.sh 의 cmd_install 에 CREATE SERVER 옵션 한 줄 추가.
 
 
 9. 라이선스
 ---------------------------------------------------------------------
-MIT License — Copyright (c) 2026 naturalTuna (https://github.com/naturalTuna/pgmig)
+MIT License — Copyright (c) 2026 naturalTuna (https://github.com/naturalTuna/pgmover)
 저작권 표기와 라이선스 문구(LICENSE)를 남기면 누구나 사용·수정·재배포할 수 있음.
 코드 파일 상단의 SPDX-License-Identifier: MIT / Copyright 줄은 지우지 말 것.
