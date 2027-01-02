@@ -1,43 +1,43 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
--- Oracle 없이 pgmig Oracle 플러그인의 변환 로직을 점검하기 위한 가짜 딕셔너리
+-- Oracle 없이 pgmover Oracle 플러그인의 변환 로직을 점검하기 위한 가짜 딕셔너리
 --   test/oracle/01_oracle_testdata.sql 이 만드는 객체를 오라클 딕셔너리가 돌려줄 모양 그대로 흉내냄
---   pgmig.ora_fetch_catalog() 를 덮어써서 foreign table 대신 이 데이터로 oc_* 를 채움
+--   pgmover.ora_fetch_catalog() 를 덮어써서 foreign table 대신 이 데이터로 oc_* 를 채움
 -- =====================================================================
-CREATE OR REPLACE PROCEDURE pgmig.ora_fetch_catalog() LANGUAGE plpgsql AS $body$
+CREATE OR REPLACE PROCEDURE pgmover.ora_fetch_catalog() LANGUAGE plpgsql AS $body$
 BEGIN
-  DROP TABLE IF EXISTS pgmig.oc_tables, pgmig.oc_columns, pgmig.oc_keys, pgmig.oc_fkeys, pgmig.oc_checks,
-    pgmig.oc_indexes, pgmig.oc_sequences, pgmig.oc_objects, pgmig.oc_tab_comments, pgmig.oc_col_comments,
-    pgmig.oc_views, pgmig.oc_part_tables, pgmig.oc_part_keys, pgmig.oc_partitions, pgmig.oc_subpartitions,
-    pgmig.oc_identity, pgmig.oc_source;
-  CREATE TABLE pgmig.oc_source (owner text, obj_type text, obj_name text, line_no numeric, line_text text);
-  CREATE TABLE pgmig.oc_tables (owner text, table_name text, num_rows numeric, partitioned text, temporary text);
-  CREATE TABLE pgmig.oc_columns (owner text, table_name text, column_name text, column_id numeric, data_type text,
+  DROP TABLE IF EXISTS pgmover.oc_tables, pgmover.oc_columns, pgmover.oc_keys, pgmover.oc_fkeys, pgmover.oc_checks,
+    pgmover.oc_indexes, pgmover.oc_sequences, pgmover.oc_objects, pgmover.oc_tab_comments, pgmover.oc_col_comments,
+    pgmover.oc_views, pgmover.oc_part_tables, pgmover.oc_part_keys, pgmover.oc_partitions, pgmover.oc_subpartitions,
+    pgmover.oc_identity, pgmover.oc_source;
+  CREATE TABLE pgmover.oc_source (owner text, obj_type text, obj_name text, line_no numeric, line_text text);
+  CREATE TABLE pgmover.oc_tables (owner text, table_name text, num_rows numeric, partitioned text, temporary text);
+  CREATE TABLE pgmover.oc_columns (owner text, table_name text, column_name text, column_id numeric, data_type text,
     char_length numeric, data_precision numeric, data_scale numeric, nullable text, virtual_column text, data_default text);
-  CREATE TABLE pgmig.oc_keys (owner text, table_name text, constraint_name text, constraint_type text, status text,
+  CREATE TABLE pgmover.oc_keys (owner text, table_name text, constraint_name text, constraint_type text, status text,
     validated text, "deferrable" text, deferred text, column_name text, position numeric);
-  CREATE TABLE pgmig.oc_fkeys (owner text, table_name text, constraint_name text, status text, validated text,
+  CREATE TABLE pgmover.oc_fkeys (owner text, table_name text, constraint_name text, status text, validated text,
     "deferrable" text, deferred text, delete_rule text, column_name text, position numeric, r_owner text, r_table text, r_column text);
-  CREATE TABLE pgmig.oc_checks (owner text, table_name text, constraint_name text, status text, validated text,
+  CREATE TABLE pgmover.oc_checks (owner text, table_name text, constraint_name text, status text, validated text,
     "deferrable" text, deferred text, search_condition text);
-  CREATE TABLE pgmig.oc_indexes (table_owner text, table_name text, index_name text, index_type text, uniqueness text,
+  CREATE TABLE pgmover.oc_indexes (table_owner text, table_name text, index_name text, index_type text, uniqueness text,
     position numeric, descend text, column_name text, column_expression text);
-  CREATE TABLE pgmig.oc_sequences (sequence_owner text, sequence_name text, min_value numeric, max_value numeric,
+  CREATE TABLE pgmover.oc_sequences (sequence_owner text, sequence_name text, min_value numeric, max_value numeric,
     increment_by numeric, cycle_flag text, cache_size numeric, last_number numeric);
-  CREATE TABLE pgmig.oc_objects (owner text, object_type text, object_name text);
-  CREATE TABLE pgmig.oc_tab_comments (owner text, table_name text, comments text);
-  CREATE TABLE pgmig.oc_col_comments (owner text, table_name text, column_name text, comments text);
-  CREATE TABLE pgmig.oc_views (owner text, view_name text, text text);
-  CREATE TABLE pgmig.oc_part_tables (owner text, table_name text, partitioning_type text, subpartitioning_type text, interval text);
-  CREATE TABLE pgmig.oc_part_keys (owner text, name text, lvl text, column_name text, column_position numeric);
-  CREATE TABLE pgmig.oc_partitions (table_owner text, table_name text, partition_name text, partition_position numeric, high_value text);
-  CREATE TABLE pgmig.oc_subpartitions (table_owner text, table_name text, partition_name text, subpartition_name text,
+  CREATE TABLE pgmover.oc_objects (owner text, object_type text, object_name text);
+  CREATE TABLE pgmover.oc_tab_comments (owner text, table_name text, comments text);
+  CREATE TABLE pgmover.oc_col_comments (owner text, table_name text, column_name text, comments text);
+  CREATE TABLE pgmover.oc_views (owner text, view_name text, text text);
+  CREATE TABLE pgmover.oc_part_tables (owner text, table_name text, partitioning_type text, subpartitioning_type text, interval text);
+  CREATE TABLE pgmover.oc_part_keys (owner text, name text, lvl text, column_name text, column_position numeric);
+  CREATE TABLE pgmover.oc_partitions (table_owner text, table_name text, partition_name text, partition_position numeric, high_value text);
+  CREATE TABLE pgmover.oc_subpartitions (table_owner text, table_name text, partition_name text, subpartition_name text,
     subpartition_position numeric, high_value text);
-  CREATE TABLE pgmig.oc_identity (owner text, table_name text, column_name text, generation_type text, sequence_name text);
+  CREATE TABLE pgmover.oc_identity (owner text, table_name text, column_name text, generation_type text, sequence_name text);
 
   -- ------------------------------------------------------------------ tables
-  INSERT INTO pgmig.oc_tables VALUES
+  INSERT INTO pgmover.oc_tables VALUES
    ('PGMIG_REF','REF_CODE',5,'NO','N'),
    ('PGMIG_SRC','DEPT',10,'NO','N'), ('PGMIG_SRC','EMP',1000,'NO','N'), ('PGMIG_SRC','ALL_TYPES',300,'NO','N'),
    ('PGMIG_SRC','CUSTOMER',5000,'NO','N'), ('PGMIG_SRC','ORDERS',300000,'NO','N'), ('PGMIG_SRC','ORDER_ITEM',20000,'NO','N'),
@@ -58,7 +58,7 @@ BEGIN
    ('PGMIG_SRC','TMP_BACKUP_EMP',100,'NO','N'), ('PGMIG_SRC','GTT_SESSION',NULL,'NO','Y'), ('PGMIG_SRC','XML_DOC',10,'NO','N');
 
   -- ------------------------------------------------------------------ columns (owner, table, col, id, type, len, prec, scale, nullable, virtual, default)
-  INSERT INTO pgmig.oc_columns VALUES
+  INSERT INTO pgmover.oc_columns VALUES
    ('PGMIG_REF','REF_CODE','CODE',1,'VARCHAR2',10,NULL,NULL,'N','NO',NULL),
    ('PGMIG_REF','REF_CODE','NAME',2,'VARCHAR2',50,NULL,NULL,'N','NO',NULL),
    ('PGMIG_SRC','DEPT','DEPTNO',1,'NUMBER',0,4,0,'N','NO',NULL),
@@ -239,7 +239,7 @@ BEGIN
    ('PGMIG_SRC','V_UNSUPPORTED','ID',1,'NUMBER',0,6,0,'N','NO',NULL);
 
   -- ------------------------------------------------------------------ PK / UK
-  INSERT INTO pgmig.oc_keys VALUES
+  INSERT INTO pgmover.oc_keys VALUES
    ('PGMIG_REF','REF_CODE','PK_REF_CODE','P','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','CODE',1),
    ('PGMIG_SRC','DEPT','PK_DEPT','P','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','DEPTNO',1),
    ('PGMIG_SRC','EMP','PK_EMP','P','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','EMPNO',1),
@@ -290,7 +290,7 @@ BEGIN
    ('PGMIG_SRC','XML_DOC','SYS_C008822','P','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','ID',1);
 
   -- ------------------------------------------------------------------ FK
-  INSERT INTO pgmig.oc_fkeys VALUES
+  INSERT INTO pgmover.oc_fkeys VALUES
    ('PGMIG_SRC','EMP','FK_EMP_MGR','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','NO ACTION','MGR',1,'PGMIG_SRC','EMP','EMPNO'),
    ('PGMIG_SRC','EMP','FK_EMP_DEPT','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','SET NULL','DEPTNO',1,'PGMIG_SRC','DEPT','DEPTNO'),
    ('PGMIG_SRC','CUSTOMER','FK_CUST_COUNTRY','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','NO ACTION','COUNTRY_ID',1,'PGMIG_EXT','EXT_COUNTRY','COUNTRY_ID'),
@@ -303,7 +303,7 @@ BEGIN
    ('PGMIG_SRC','FK_NOVAL','FK_NOVAL_DEPT','ENABLED','NOT VALIDATED','NOT DEFERRABLE','IMMEDIATE','NO ACTION','DEPTNO',1,'PGMIG_SRC','DEPT','DEPTNO');
 
   -- ------------------------------------------------------------------ CHECK (NOT NULL 도 CHECK 로 나옴)
-  INSERT INTO pgmig.oc_checks VALUES
+  INSERT INTO pgmover.oc_checks VALUES
    ('PGMIG_SRC','DEPT','SYS_C008830','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','"DNAME" IS NOT NULL'),
    ('PGMIG_SRC','EMP','SYS_C008831','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','"ENAME" IS NOT NULL'),
    ('PGMIG_SRC','EMP','CK_EMP_SAL','ENABLED','VALIDATED','NOT DEFERRABLE','IMMEDIATE','SAL >= 0'),
@@ -314,7 +314,7 @@ BEGIN
    ('PGMIG_SRC','DIS_CONS','CK_DIS_V','DISABLED','NOT VALIDATED','NOT DEFERRABLE','IMMEDIATE','V > 0');
 
   -- ------------------------------------------------------------------ 인덱스 (제약조건용 인덱스는 오라클 쿼리에서 이미 빠짐)
-  INSERT INTO pgmig.oc_indexes VALUES
+  INSERT INTO pgmover.oc_indexes VALUES
    ('PGMIG_SRC','EMP','EMP_JOB_IX','NORMAL','NONUNIQUE',1,'ASC','JOB',NULL),
    ('PGMIG_SRC','EMP','EMP_DEPT_HIRE_IX','FUNCTION-BASED NORMAL','NONUNIQUE',1,'ASC','DEPTNO',NULL),
    ('PGMIG_SRC','EMP','EMP_DEPT_HIRE_IX','FUNCTION-BASED NORMAL','NONUNIQUE',2,'DESC','SYS_NC00011$','"HIREDATE"'),
@@ -326,7 +326,7 @@ BEGIN
    ('PGMIG_SRC','ORDERS','ORDERS_CUST_IX','NORMAL','NONUNIQUE',2,'ASC','ORDER_DATE',NULL);
 
   -- ------------------------------------------------------------------ 시퀀스
-  INSERT INTO pgmig.oc_sequences VALUES
+  INSERT INTO pgmover.oc_sequences VALUES
    ('PGMIG_SRC','ORDERS_SEQ',1,9999999999999999999999999999,1,'N',20,900001),
    ('PGMIG_SRC','SEQ_CYCLE',1,100,1,'Y',10,41),
    ('PGMIG_SRC','SEQ_DESC',-999999,-1,-1,'N',20,-41),
@@ -334,18 +334,18 @@ BEGIN
    ('PGMIG_SRC','ISEQ$$_73001',1,9999999999999999999999999999,1,'N',20,121),
    ('PGMIG_SRC','ISEQ$$_73002',1,9999999999999999999999999999,1,'N',20,1060);
 
-  INSERT INTO pgmig.oc_identity VALUES
+  INSERT INTO pgmover.oc_identity VALUES
    ('PGMIG_SRC','ID_ALWAYS','ID','ALWAYS','ISEQ$$_73001'),
    ('PGMIG_SRC','ID_DEFAULT','ID','BY DEFAULT','ISEQ$$_73002');
 
   -- ------------------------------------------------------------------ 기타 객체
-  INSERT INTO pgmig.oc_objects VALUES
+  INSERT INTO pgmover.oc_objects VALUES
    ('PGMIG_SRC','FUNCTION','F_GRADE'), ('PGMIG_SRC','PROCEDURE','P_RAISE'), ('PGMIG_SRC','PACKAGE','PKG_EMP'),
    ('PGMIG_SRC','TRIGGER','TRG_EMP_BI'), ('PGMIG_SRC','SYNONYM','SYN_EMP'), ('PGMIG_SRC','TYPE','ADDR_T'),
    ('PGMIG_SRC','MATERIALIZED VIEW','MV_DEPT_SAL');
 
   -- PL/SQL 원본 (P_HARD, P_WRAP, 한글함수 는 난이도 판별 점검용)
-  INSERT INTO pgmig.oc_source VALUES
+  INSERT INTO pgmover.oc_source VALUES
    ('PGMIG_SRC','FUNCTION','F_GRADE',1,'FUNCTION F_GRADE (p_sal NUMBER) RETURN VARCHAR2 AS' || E'\n'),
    ('PGMIG_SRC','FUNCTION','F_GRADE',2,'BEGIN' || E'\n'),
    ('PGMIG_SRC','FUNCTION','F_GRADE',3,'  RETURN CASE WHEN p_sal >= 5000 THEN ''HIGH'' WHEN p_sal >= 2000 THEN ''MID'' ELSE ''LOW'' END;' || E'\n'),
@@ -377,13 +377,13 @@ BEGIN
    ('PGMIG_SRC','PROCEDURE','P_WRAP',2,'a000000' || E'\n'),
    ('PGMIG_SRC','FUNCTION','한글함수',1,'FUNCTION "한글함수" RETURN DATE IS BEGIN RETURN SYSDATE; END;' || E'\n');
 
-  INSERT INTO pgmig.oc_tab_comments VALUES
+  INSERT INTO pgmover.oc_tab_comments VALUES
    ('PGMIG_REF','REF_CODE','고객 등급 코드'), ('PGMIG_SRC','DEPT','부서'), ('PGMIG_SRC','EMP','사원');
-  INSERT INTO pgmig.oc_col_comments VALUES
+  INSERT INTO pgmover.oc_col_comments VALUES
    ('PGMIG_SRC','DEPT','DNAME','부서명'), ('PGMIG_SRC','DEPT','LOC','위치 (NULL 가능)'), ('PGMIG_SRC','EMP','SAL','급여 (0 이상)');
 
   -- ------------------------------------------------------------------ 뷰 원문 (오라클은 작성한 그대로 저장, SELECT * 는 펼쳐서 저장)
-  INSERT INTO pgmig.oc_views VALUES
+  INSERT INTO pgmover.oc_views VALUES
    ('PGMIG_SRC','V_EMP_SIMPLE','SELECT EMPNO, ENAME, SAL FROM EMP WHERE STATUS = ''A'''),
    ('PGMIG_SRC','V_EMP_DEPT_ANSI','SELECT E.EMPNO, E.ENAME, D.DNAME FROM EMP E JOIN DEPT D ON D.DEPTNO = E.DEPTNO'),
    ('PGMIG_SRC','V_EMP_NVL','SELECT EMPNO, NVL(COMM, 0) AS COMM FROM EMP'),
@@ -406,7 +406,7 @@ BEGIN
    ('PGMIG_SRC','V_UNSUPPORTED','SELECT ID FROM CUST_ADDR');
 
   -- ------------------------------------------------------------------ 파티션
-  INSERT INTO pgmig.oc_part_tables VALUES
+  INSERT INTO pgmover.oc_part_tables VALUES
    ('PGMIG_SRC','SALES_RANGE','RANGE','NONE',NULL),
    ('PGMIG_SRC','SALES_INTERVAL','RANGE','NONE','NUMTOYMINTERVAL(1, ''MONTH'')'),
    ('PGMIG_SRC','REGION_LIST','LIST','NONE',NULL),
@@ -416,14 +416,14 @@ BEGIN
    ('PGMIG_SRC','REF_PARENT','RANGE','NONE',NULL),
    ('PGMIG_SRC','REF_CHILD','REFERENCE','NONE',NULL),
    ('PGMIG_SRC','LIST_MULTI','LIST','NONE',NULL);
-  INSERT INTO pgmig.oc_part_keys VALUES
+  INSERT INTO pgmover.oc_part_keys VALUES
    ('PGMIG_SRC','SALES_RANGE','P','SALE_DATE',1), ('PGMIG_SRC','SALES_INTERVAL','P','SALE_DATE',1),
    ('PGMIG_SRC','REGION_LIST','P','REGION',1), ('PGMIG_SRC','ACCT_HASH','P','ACCT_ID',1),
    ('PGMIG_SRC','SALES_COMP','P','SALE_DATE',1), ('PGMIG_SRC','SALES_COMP','S','CHANNEL',1),
    ('PGMIG_SRC','SALES_MULTI','P','YR',1), ('PGMIG_SRC','SALES_MULTI','P','MON',2),
    ('PGMIG_SRC','REF_PARENT','P','ID',1),
    ('PGMIG_SRC','LIST_MULTI','P','A',1), ('PGMIG_SRC','LIST_MULTI','P','B',2);
-  INSERT INTO pgmig.oc_partitions
+  INSERT INTO pgmover.oc_partitions
   SELECT 'PGMIG_SRC', t, p, pos, hv FROM (VALUES
    ('SALES_RANGE','P2024Q1',1,'TO_DATE('' 2024-04-01 00:00:00'', ''SYYYY-MM-DD HH24:MI:SS'', ''NLS_CALENDAR=GREGORIAN'')'),
    ('SALES_RANGE','P2024Q2',2,'TO_DATE('' 2024-07-01 00:00:00'', ''SYYYY-MM-DD HH24:MI:SS'', ''NLS_CALENDAR=GREGORIAN'')'),
@@ -444,23 +444,23 @@ BEGIN
    ('LIST_MULTI','P_X',1,'( ''X'', 1 ), ( ''X'', 2 )'), ('LIST_MULTI','P_Y',2,'( ''Y'', 1 )'), ('LIST_MULTI','P_DEF',3,'DEFAULT')
   ) v(t, p, pos, hv);
   -- INTERVAL 테이블: 최초 파티션 + 자동 생성된 월별 파티션 12개
-  INSERT INTO pgmig.oc_partitions
+  INSERT INTO pgmover.oc_partitions
   SELECT 'PGMIG_SRC', 'SALES_INTERVAL', CASE WHEN g = 0 THEN 'P_OLD' ELSE 'SYS_P' || (300 + g) END, g + 1,
          format('TO_DATE('' %s 00:00:00'', ''SYYYY-MM-DD HH24:MI:SS'', ''NLS_CALENDAR=GREGORIAN'')',
                 to_char(date '2024-01-01' + make_interval(months => g), 'YYYY-MM-DD'))
     FROM generate_series(0, 12) g;
-  INSERT INTO pgmig.oc_subpartitions
+  INSERT INTO pgmover.oc_subpartitions
   SELECT 'PGMIG_SRC', 'SALES_COMP', p, p || '_' || s, pos, hv
     FROM (VALUES ('P2024H1'), ('P2024H2')) a(p),
          (VALUES ('SP_ON', 1, '''ONLINE'''), ('SP_OFF', 2, '''OFFLINE'''), ('SP_ETC', 3, 'DEFAULT')) b(s, pos, hv);
 END $body$;
 
 -- 데이터 접근이 필요한 부분 흉내 (청크 계획용 min/max/count)
-CREATE OR REPLACE FUNCTION pgmig.src_oracle_stats(p_table int, p_pk text, p_from numeric DEFAULT NULL, p_kind text DEFAULT NULL,
+CREATE OR REPLACE FUNCTION pgmover.src_oracle_stats(p_table int, p_pk text, p_from numeric DEFAULT NULL, p_kind text DEFAULT NULL,
                                                    OUT lo numeric, OUT hi numeric, OUT cnt bigint)
 LANGUAGE sql AS $$
   SELECT CASE t.src_table WHEN 'ORDERS' THEN 3 ELSE 1 END::numeric,
          CASE t.src_table WHEN 'ORDERS' THEN 900000 ELSE t.est_rows END::numeric,
          t.est_rows
-    FROM pgmig.tables t WHERE t.id = p_table
+    FROM pgmover.tables t WHERE t.id = p_table
 $$;

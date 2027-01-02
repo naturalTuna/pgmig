@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # PR / main 에서 오라클 없이 되는 테스트 전부 실행 + 릴리스 tarball 생성 확인
 #   여기서 확인하지 않는 것: 실제 오라클 (test/oracle/ROUNDS.txt), 진짜 Instant Client 로 빌드
 name: test
@@ -76,4 +76,4 @@ jobs:
       - name: tarball 만으로 실행되는지 확인
         run: |
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP"/pgmig-* && ./pgmig.sh version && bash fdw/download.sh --help
+          cd "$RUNNER_TEMP"/pgmover-* && ./pgmover.sh version && bash fdw/download.sh --help

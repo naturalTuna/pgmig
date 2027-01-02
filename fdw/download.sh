@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # =====================================================================
 # [인터넷 되는 서버] oracle_fdw 소스 + Oracle Instant Client 를 받아 폴더 하나로 묶음
 #   만들어진 폴더를 통째로 폐쇄망 PG 서버에 옮기고 build.sh 실행
@@ -8,14 +8,14 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
-source "${PGMIG_FDW_VERSIONS:-$HERE/versions.conf}"
+source "${PGMOVER_FDW_VERSIONS:-$HERE/versions.conf}"
 
 usage() {
   if [ "$UI" = en ]; then cat <<EOF
 Usage: bash $(basename "$0") [--client 23|19] [--out dir] [--accept-oracle-license]
   --client 23   source is Oracle 19c or later (default)
   --client 19   source is Oracle 11.2 to 18c
-  --out dir     where to save (default ./pgmig_fdw)
+  --out dir     where to save (default ./pgmover_fdw)
   --accept-oracle-license   skip the license question (only after reading and agreeing)
 EOF
   return 0; fi
@@ -23,17 +23,17 @@ EOF
 사용법: bash $(basename "$0") [--client 23|19] [--out 폴더] [--accept-oracle-license]
   --client 23   소스가 Oracle 19c 이상 (기본)
   --client 19   소스가 Oracle 11.2 ~ 18c
-  --out 폴더    저장할 곳 (기본 ./pgmig_fdw)
+  --out 폴더    저장할 곳 (기본 ./pgmover_fdw)
   --accept-oracle-license   라이선스 동의 질문 생략 (읽고 동의한 경우에만)
 EOF
 }
-# 화면 언어: 로케일이 UTF-8 이면 한국어, 아니면 영어. PGMIG_LANG=ko|en 으로 지정
-UI=${PGMIG_LANG:-}; l=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+# 화면 언어: 로케일이 UTF-8 이면 한국어, 아니면 영어. PGMOVER_LANG=ko|en 으로 지정
+UI=${PGMOVER_LANG:-${PGMIG_LANG:-}}; l=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
 case "$UI" in ko|en) ;; *) case "${l,,}" in *.utf-8*|*.utf8*) UI=ko ;; *) UI=en ;; esac ;; esac
 t() { if [ "$UI" = ko ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 die() { echo "ERROR: $(t "$1" "$2")" >&2; exit 1; }
 
-CLIENT=23 OUT=./pgmig_fdw ACCEPT=no
+CLIENT=23 OUT=./pgmover_fdw ACCEPT=no
 while [ $# -gt 0 ]; do
   case "$1" in
     --client) [ $# -ge 2 ] || die "--client 값 필요" "--client needs a value"; CLIENT=$2; shift 2 ;;

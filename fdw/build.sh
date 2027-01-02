@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # =====================================================================
 # [PG 서버] download.sh 가 만든 폴더 안에서 실행. oracle_fdw 빌드 + 설치
-#   - Instant Client 는 PG 라이브러리 폴더 안(pgmig_instantclient)에 넣고, 그 경로를 oracle_fdw.so 에 기록
+#   - Instant Client 는 PG 라이브러리 폴더 안(pgmover_instantclient)에 넣고, 그 경로를 oracle_fdw.so 에 기록
 #     -> LD_LIBRARY_PATH / ldconfig 설정, PG 재시작 필요 없음
 #   - 설치한 파일 목록을 남겨서 remove.sh 가 그대로 지움
 #   - HA 구성이면 모든 노드에서 실행
 # =====================================================================
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 화면 언어: 로케일이 UTF-8 이면 한국어, 아니면 영어. PGMIG_LANG=ko|en 으로 지정
-UI=${PGMIG_LANG:-}; l=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+# 화면 언어: 로케일이 UTF-8 이면 한국어, 아니면 영어. PGMOVER_LANG=ko|en 으로 지정
+UI=${PGMOVER_LANG:-${PGMIG_LANG:-}}; l=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
 case "$UI" in ko|en) ;; *) case "${l,,}" in *.utf-8*|*.utf8*) UI=ko ;; *) UI=en ;; esac ;; esac
 t() { if [ "$UI" = ko ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 die() { echo "ERROR: $(t "$1" "$2")" >&2; exit 1; }
@@ -44,7 +44,8 @@ glibc=$(getconf GNU_LIBC_VERSION | awk '{print $2}')
 [ -f "$("$PGC" --includedir-server)/postgres.h" ] || die "PG 서버 헤더 없음: $("$PGC" --includedir-server)" "PostgreSQL server headers not found: $("$PGC" --includedir-server)"
 
 LIB=$("$PGC" --pkglibdir); EXT="$("$PGC" --sharedir)/extension"
-IC="$LIB/pgmig_instantclient"
+IC="$LIB/pgmover_instantclient"
+[ ! -e "$LIB/pgmig_instantclient" ] || die "pgmig 이름일 때 설치한 oracle_fdw 가 있음 -> 그대로 쓰면 됨 (다시 하려면 remove.sh 먼저)" "oracle_fdw installed under the old name (pgmig) exists -> use it as is (to reinstall, run remove.sh first)"
 [ ! -e "$IC" ] || die "이미 설치됨: $IC (다시 하려면 remove.sh 먼저)" "already installed: $IC (to reinstall, run remove.sh first)"
 [ ! -e "$LIB/oracle_fdw.so" ] && [ ! -e "$EXT/oracle_fdw.control" ] \
   || die "oracle_fdw 가 이미 있음 (이 스크립트가 설치한 게 아님) -> 그대로 쓰면 되고, 덮어쓰지 않음" "oracle_fdw already exists (not installed by this script) -> use it as is, it is not overwritten"
@@ -88,12 +89,12 @@ if [ -n "$lost" ]; then
   echo "$lost" >&2
   die "라이브러리 없음 (libaio.so.1 -> libaio, libnsl.so.1 -> libnsl 패키지 설치 후 다시 실행). 설치한 파일은 되돌림" "missing libraries (install libaio for libaio.so.1, libnsl for libnsl.so.1, then run again). Installed files were removed"
 fi
-{ echo "$LIB/oracle_fdw.so"; ls "$EXT"/oracle_fdw.control "$EXT"/oracle_fdw--*.sql; } >"$IC/PGMIG_FILES"
+{ echo "$LIB/oracle_fdw.so"; ls "$EXT"/oracle_fdw.control "$EXT"/oracle_fdw--*.sql; } >"$IC/PGMOVER_FILES"
 DONE=yes
 t "설치 완료 (PG 재시작 필요 없음)
-다음: pgmig.sh install   (DB 안에 확장을 만드는 건 pgmig 가 함)
-제거: pgmig.sh cleanup 한 뒤   bash remove.sh --pg-config $PGC" \
+다음: pgmover.sh install   (DB 안에 확장을 만드는 건 pgmover 가 함)
+제거: pgmover.sh cleanup 한 뒤   bash remove.sh --pg-config $PGC" \
   "Installed (no PostgreSQL restart needed)
-Next: pgmig.sh install   (pgmig creates the extension in the database)
-Remove: pgmig.sh cleanup, then   bash remove.sh --pg-config $PGC"
+Next: pgmover.sh install   (pgmover creates the extension in the database)
+Remove: pgmover.sh cleanup, then   bash remove.sh --pg-config $PGC"
 echo

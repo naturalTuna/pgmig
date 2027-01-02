@@ -1,5 +1,5 @@
-# pgmig 테스트용 설정 (test/oracle/01_oracle_testdata.sql 로 만든 스키마 기준)
-#   cp conf/pgmig.conf.oracle-test conf/pgmig.conf ; chmod 600 conf/pgmig.conf
+# pgmover 테스트용 설정 (test/oracle/01_oracle_testdata.sql 로 만든 스키마 기준)
+#   cp conf/pgmover.conf.oracle-test conf/pgmover.conf ; chmod 600 conf/pgmover.conf
 #   <...> 부분만 바꾸면 됨
 
 # ---- target PostgreSQL (oracle_fdw 가 설치된 서버) ----

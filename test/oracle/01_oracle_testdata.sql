@@ -1,14 +1,14 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
--- pgmig Oracle 테스트 데이터
+-- pgmover Oracle 테스트 데이터
 --   실행: sqlplus system/<비번>@//<호스트>:1521/<PDB 서비스명> @01_oracle_testdata.sql
 --         (Oracle 19c 이상 기준. 11g / XE 도 되지만 없는 기능은 SKIP 또는 11g 문법으로 대체. 23ai Free 면 PDB 서비스명은 보통 FREEPDB1)
 --   만드는 것:
 --     PGMIG_SRC    이관 대상 메인 스키마 (성공/실패 케이스 전부)
 --     PGMIG_REF    이관 대상 두 번째 스키마 (스키마 간 FK/뷰)
 --     PGMIG_EXT    이관 "안 하는" 스키마 (거기를 참조하는 FK/뷰가 실패하는지 확인용)
---     PGMIG_READER pgmig 가 접속할 읽기 전용 계정
+--     PGMIG_READER pgmover 가 접속할 읽기 전용 계정
 --   다시 실행하면 위 계정을 DROP USER CASCADE 하고 처음부터 다시 만듦
 --   케이스별 기대 결과와 테스트 순서는 README_TEST.txt 참고
 -- =====================================================================
@@ -40,7 +40,7 @@ GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDU
 GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, UNLIMITED TABLESPACE TO PGMIG_REF;
 GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE PROCEDURE, UNLIMITED TABLESPACE TO PGMIG_EXT;
 
--- pgmig 접속 계정: 데이터/딕셔너리 읽기 + SCN 고정 읽기(ORA_USE_SCN=on 테스트용)
+-- pgmover 접속 계정: 데이터/딕셔너리 읽기 + SCN 고정 읽기(ORA_USE_SCN=on 테스트용)
 GRANT CREATE SESSION, SELECT ANY TABLE, SELECT ANY DICTIONARY, SELECT ANY SEQUENCE, FLASHBACK ANY TABLE TO PGMIG_READER;
 
 -- round.sh 로 돌리면 전용 테이블스페이스(PGMIG_TS)에 넣음 -> clean 때 디스크가 바로 회수됨. 없으면 기본값(USERS)
@@ -563,7 +563,7 @@ CREATE OR REPLACE VIEW V_EXT AS SELECT * FROM PGMIG_EXT.EXT_COUNTRY;
 CREATE OR REPLACE VIEW V_UNSUPPORTED AS SELECT ID FROM CUST_ADDR;
 
 -- =====================================================================
-PROMPT == 9. 통계 수집 (pgmig 는 num_rows 로 청크 분할 여부를 판단)
+PROMPT == 9. 통계 수집 (pgmover 는 num_rows 로 청크 분할 여부를 판단)
 -- =====================================================================
 BEGIN
   DBMS_STATS.GATHER_SCHEMA_STATS('PGMIG_SRC');

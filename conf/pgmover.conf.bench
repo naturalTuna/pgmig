@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # 벤치마크 / 툴 비교용 (test/oracle/05_bench_data.sql 의 PGMIG_BENCH)
-#   cp conf/pgmig.conf.bench conf/pgmig.conf ; chmod 600 conf/pgmig.conf
-#   SRC_DBSERVER 만 바꾸면 됨. target DB 는 툴마다 따로 (createdb mig_pgmig)
+#   cp conf/pgmover.conf.bench conf/pgmover.conf ; chmod 600 conf/pgmover.conf
+#   SRC_DBSERVER 만 바꾸면 됨. target DB 는 툴마다 따로 (createdb mig_pgmover)
 PGHOST=/tmp
 PGPORT=5432
-PGDATABASE=mig_pgmig
+PGDATABASE=mig_pgmover
 PGUSER=postgres
 
 SRC_TYPE=oracle

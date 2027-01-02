@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 이관 결과 채점기 (툴과 무관)  — test/oracle/06_bench_fingerprint.sql 의 짝
 --   오라클에서 직접 계산한 컬럼별 지문(bench_fp_oracle.csv)과
 --   이관된 PG 테이블에서 같은 방식으로 계산한 값을 비교한다.
---   pgmig / ora2pg / ora_migrator 등이 각각 옮긴 DB(또는 스키마)마다 실행.
+--   pgmover / ora2pg / ora_migrator 등이 각각 옮긴 DB(또는 스키마)마다 실행.
 --
 --   설치 (채점할 DB 마다 한 번):  psql -d <DB> -f bench/fingerprint_pg.sql
 --   지문 불러오기:               psql -d <DB> -c "\copy bench_fp.ora FROM 'bench_fp_oracle.csv' CSV HEADER"

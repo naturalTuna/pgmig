@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # 3회차(운영 시나리오, test/oracle/07_ops_data.sql) 설정
-#   cp conf/pgmig.conf.round3 conf/pgmig.conf ; chmod 600 conf/pgmig.conf ; SRC_DBSERVER 만 바꿀 것
+#   cp conf/pgmover.conf.round3 conf/pgmover.conf ; chmod 600 conf/pgmover.conf ; SRC_DBSERVER 만 바꿀 것
 PGHOST=/tmp
 PGPORT=5432
 PGDATABASE=mig_round3

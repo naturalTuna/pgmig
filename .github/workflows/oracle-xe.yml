@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # 무료 Oracle XE 로 실제 이관 + 채점 (test/oracle/ci_run.sh). 수동 실행 전용 — PR / push 에서는 돌지 않음
 #   Actions 탭 -> oracle-xe -> Run workflow -> 라이선스 동의 체크 -> 실행
 #   Oracle 파일은 러너 안에서만 쓰고 결과물(artifact)에는 넣지 않음
@@ -53,12 +53,12 @@ jobs:
       PGUSER: postgres
       LC_ALL: C.UTF-8
       PG_CONFIG: /usr/lib/postgresql/18/bin/pg_config
-      OUT: /mnt/pgmig/out
+      OUT: /mnt/pgmover/out
     steps:
       - uses: actions/checkout@v6
       - name: PostgreSQL 18 설치
         run: |
-          sudo mkdir -p "$OUT" && sudo chown -R "$USER" /mnt/pgmig
+          sudo mkdir -p "$OUT" && sudo chown -R "$USER" /mnt/pgmover
           sudo apt-get update -q
           sudo apt-get install -yq postgresql-common libaio1t64
           # Ubuntu 24.04 는 libaio 이름이 바뀜 (Instant Client 는 libaio.so.1 을 찾음)
@@ -77,7 +77,7 @@ jobs:
       - name: 실패하면 로그 보기
         if: ${{ failure() }}
         run: |
-          docker exec pgmig_ora sh -c 'tail -n 60 /tmp/pgmig_round/*.log' || true
+          docker exec pgmover_ora sh -c 'tail -n 60 /tmp/pgmover_round/*.log' || true
           sudo tail -n 80 /var/log/postgresql/postgresql-18-ci.log || true
       - name: 결과 저장
         if: ${{ always() }}
@@ -85,7 +85,7 @@ jobs:
         with:
           name: oracle-xe-${{ matrix.target }}
           path: |
-            /mnt/pgmig/out/*.txt
-            /mnt/pgmig/out/*.csv
+            /mnt/pgmover/out/*.txt
+            /mnt/pgmover/out/*.csv
           if-no-files-found: warn
           retention-days: 30

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # fdw/ 스크립트 점검 (Oracle 파일 없이). 가짜 Instant Client 와 가짜 oracle_fdw 로 받기 -> 빌드 -> 로드 -> 제거
 #   PG_CONFIG=<pg_config> bash test/fdw/run_fdw.sh     (PG 에 접속되면 실제로 LOAD 까지 확인. 실제 PG 폴더는 안 건드림)
 set -uo pipefail
-export PGMIG_LANG=ko      # 화면 문구를 확인하므로 고정
+export PGMOVER_LANG=ko      # 화면 문구를 확인하므로 고정
 BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REAL=$(command -v "${PG_CONFIG:-pg_config}") || { echo "PG_CONFIG 필요"; exit 1; }
 W=$(mktemp -d); chmod 755 "$W"; trap 'rm -rf "$W"' EXIT
@@ -65,7 +65,7 @@ cat >"$P/pg_config" <<C
 case "\$1" in --pkglibdir) echo $P/lib ;; --sharedir) echo $P/share ;; --bindir) echo $P/bin ;; *) exec $REAL "\$@" ;; esac
 C
 chmod +x "$P/pg_config"
-export PGMIG_FDW_VERSIONS="$W/v.conf"
+export PGMOVER_FDW_VERSIONS="$W/v.conf"
 D="$BASE/fdw/download.sh"; A=--accept-oracle-license
 snap() { ( cd "$P" && find . | sort | sha256sum ); }
 
@@ -93,7 +93,7 @@ rm "$P/lib/oracle_fdw.so"
 [ "$(snap)" = "$B0" ] && ok "중단되면 PG 폴더 그대로" || bad "중단 후 파일이 남음"
 yes_ "빌드 + 설치" env -u LD_LIBRARY_PATH bash "$W/b/build.sh" --pg-config "$P/pg_config"
 no_  "두 번 설치 안 함" "이미 설치됨" bash "$W/b/build.sh" --pg-config "$P/pg_config"
-[ ! -d "$P/lib/pgmig_instantclient/sdk" ] && ok "sdk 는 설치 안 함" || bad "sdk 가 설치됨"
+[ ! -d "$P/lib/pgmover_instantclient/sdk" ] && ok "sdk 는 설치 안 함" || bad "sdk 가 설치됨"
 if psql -XAtw -d postgres -c "SELECT 1" >/dev/null 2>&1; then
   chmod -R a+rX "$W"
   psql -XAtw -d postgres -c "LOAD '$P/lib/oracle_fdw.so'" >"$W/log" 2>&1
@@ -108,6 +108,10 @@ stub 'case "$*" in *pg_database*) printf "postgres\nappdb\n" ;; *) [ "$PGDATABAS
 no_  "쓰는 DB 가 있으면 --force 여도 안 지움" "appdb" bash "$W/b/remove.sh" --pg-config "$P/pg_config" --force
 stub 'case "$*" in *pg_database*) printf "postgres\nappdb\n" ;; *) echo 0 ;; esac'
 yes_ "제거" bash "$W/b/remove.sh" --pg-config "$P/pg_config"
+yes_ "다시 설치" env -u LD_LIBRARY_PATH bash "$W/b/build.sh" --pg-config "$P/pg_config"
+mv "$P/lib/pgmover_instantclient" "$P/lib/pgmig_instantclient"; mv "$P/lib/pgmig_instantclient/PGMOVER_FILES" "$P/lib/pgmig_instantclient/PGMIG_FILES"
+no_  "옛 이름(pgmig)으로 설치한 게 있으면 안 덮어씀" "pgmig 이름일 때" bash "$W/b/build.sh" --pg-config "$P/pg_config"
+yes_ "옛 이름으로 설치한 것도 제거" bash "$W/b/remove.sh" --pg-config "$P/pg_config"
 rm -f "$P/bin/psql"
 [ "$(snap)" = "$B0" ] && ok "설치 전과 똑같음" || bad "제거 후 파일이 남음"
 sed -i 's/oci_fake()/no_such_fn(/' "$S/oracle_fdw.c"; tar -czf "$W/dl/fdw.tgz" -C "$W/mk/of" oracle_fdw-X; conf

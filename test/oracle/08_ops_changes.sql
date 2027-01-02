@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 3회차: 이관하는 며칠 동안 업무가 계속 도는 상황 (07_ops_data.sql 다음에 사용)
 --   실행: bash round.sh change <1|2|3|4>      또는  sqlplus system/...@... @08_ops_changes.sql <번호>

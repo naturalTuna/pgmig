@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+# Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 # =====================================================================
 # 오라클 테스트 데이터 회차 관리 — 오라클 서버에서 oracle 계정으로 실행
 #   bash round.sh status            지금 들어 있는 테스트 데이터 / 디스크 여유 (조회만)
@@ -18,7 +18,7 @@
 # =====================================================================
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK="${WORK:-$HOME/pgmig_round}"
+WORK="${WORK:-$HOME/pgmover_round}"
 ORA_CONN="${ORA_CONN:-//localhost:1521/orclpdb1}"
 KEEP_FREE_GB="${KEEP_FREE_GB:-6}"
 TEST_USERS="'PGMIG_SRC','PGMIG_REF','PGMIG_EXT','PGMIG_BENCH','PGMIG_FP','PGMIG_HIST','PGMIG_OPS','PGMIG_READER'"
@@ -60,7 +60,7 @@ confirm() { [[ "${YES:-}" == 1 ]] && return 0; local a; read -rp "$1 [y/N]: " a;
 clean() {
   local left n
   n=$(num "SELECT COUNT(*) FROM v\$session WHERE username IN ($TEST_USERS);")
-  [[ "$n" == 0 ]] || die "테스트 계정으로 접속 중인 세션이 ${n}개 있음. pgmig 가 돌고 있으면 끝난 뒤 다시"
+  [[ "$n" == 0 ]] || die "테스트 계정으로 접속 중인 세션이 ${n}개 있음. pgmover 가 돌고 있으면 끝난 뒤 다시"
   run_sql <<SQL | sed '/^[[:space:]]*$/d; s/^/  /'
 SET FEEDBACK OFF SERVEROUTPUT ON
 BEGIN
@@ -191,7 +191,7 @@ load() {
   chk "에러 줄" "$e" 0; chk "테이블" "$ct" "$tabs"; chk "뷰" "$cv" "$views"; chk "INVALID 객체" "$inv" 0
   [[ "$e" == 0 && ( "$strict" == 0 || "$skip" == 0 ) ]] || grep -nE 'ORA-[0-9]+|SP2-[0-9]+|^ *SKIP ' "$WORK/load.log" | head -40 | sed 's/^/    /'
   status
-  [[ $bad == 0 ]] || { echo; die "${n}회차 적재에 문제가 있음. 위 [FAIL] 과 $WORK/load.log 를 확인 (pgmig 이관은 아직 하지 말 것)"; }
+  [[ $bad == 0 ]] || { echo; die "${n}회차 적재에 문제가 있음. 위 [FAIL] 과 $WORK/load.log 를 확인 (pgmover 이관은 아직 하지 말 것)"; }
   fingerprint
   echo; echo "[완료] ${n}회차 준비 끝. PG 서버에서 이관을 시작하면 됨 (정답지는 PG 서버로 복사)"
 }

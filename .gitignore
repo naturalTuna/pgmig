@@ -1,6 +1,8 @@
+conf/pgmover.conf
 conf/pgmig.conf
-pgmig_report_*
-pgmig_final_report_*
+pgmover_report_*
+pgmover_final_report_*
 *_manual/
 dist/
+pgmover_log/
 pgmig_log/

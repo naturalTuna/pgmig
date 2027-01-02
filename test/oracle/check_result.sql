@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT
--- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmig
+-- Copyright (c) 2026 naturalTuna — https://github.com/naturalTuna/pgmover
 -- =====================================================================
 -- 테스트 결과 자동 확인 (target PostgreSQL 에서 실행)
---   실행 시점: ./pgmig.sh run (또는 data/index/verify/fk/view 까지) 끝난 뒤, 시나리오 A/B 전에, cleanup 전에
+--   실행 시점: ./pgmover.sh run (또는 data/index/verify/fk/view 까지) 끝난 뒤, 시나리오 A/B 전에, cleanup 전에
 --   실행: psql -d <테스트 DB> -f test/oracle/check_result.sql
 --   결과: 항목별 PASS / FAIL / SKIP(오라클 에디션에서 해당 객체가 안 만들어진 경우)
 -- =====================================================================
@@ -54,19 +54,19 @@ WITH checks(grp, item, expected, actual) AS (
                  ('app.ref_child', 0), ('app.list_multi', 0)) v(r, e)
   UNION ALL
   -- 4. 실패해야 하는 DDL (수동 가이드 대상)
-  SELECT '4.DDL실패', o, 'failed', CASE WHEN to_regclass(r) IS NOT NULL THEN coalesce((SELECT string_agg(status, ',') FROM pgmig.ddl WHERE object = o), '없음') END
+  SELECT '4.DDL실패', o, 'failed', CASE WHEN to_regclass(r) IS NOT NULL THEN coalesce((SELECT string_agg(status, ',') FROM pgmover.ddl WHERE object = o), '없음') END
     FROM (VALUES ('pk app.coll_t.dept', 'app.coll_t'), ('pk app.sales_interval.pk_sales_interval', 'app.sales_interval'),
                  ('unique app.uq_noval.uq_noval_code', 'app.uq_noval'), ('index app.emp.emp_ename_substrb_ix', 'app.emp'),
                  ('fk app.sales_note.fk_note_sale', 'app.sales_note')) v(o, r)
   UNION ALL
   SELECT '4.DDL실패', '그 외 실패 DDL 개수', '0',
-         (SELECT count(*) FROM pgmig.ddl WHERE status = 'failed' AND object NOT IN
+         (SELECT count(*) FROM pgmover.ddl WHERE status = 'failed' AND object NOT IN
            ('pk app.coll_t.dept', 'pk app.sales_interval.pk_sales_interval', 'unique app.uq_noval.uq_noval_code',
             'index app.emp.emp_ename_substrb_ix',
             'fk app.sales_note.fk_note_sale'))::text
   UNION ALL
   -- 5. 뷰
-  SELECT '5.뷰', v, e, coalesce((SELECT status FROM pgmig.views WHERE tgt_view = v), '없음') FROM (VALUES
+  SELECT '5.뷰', v, e, coalesce((SELECT status FROM pgmover.views WHERE tgt_view = v), '없음') FROM (VALUES
     ('v_emp_simple', 'done'), ('v_emp_dept_ansi', 'done'), ('v_emp_nvl', 'done'), ('v_z_base', 'done'), ('v_a_depends', 'done'),
     ('v_dual', 'done'), ('v_minus', 'done'), ('v_cross_schema', 'done'), ('v_readonly', 'done'), ('v_quoted', 'done'),
     ('v_concat', 'done'),
@@ -76,7 +76,7 @@ WITH checks(grp, item, expected, actual) AS (
   UNION ALL
   -- 6. 검증
   SELECT '6.검증', '검증 OK 아닌 청크 수', '0',
-         (SELECT count(*) FROM pgmig.tasks WHERE status <> 'done' OR v_status IS DISTINCT FROM 'ok')::text
+         (SELECT count(*) FROM pgmover.tasks WHERE status <> 'done' OR v_status IS DISTINCT FROM 'ok')::text
   UNION ALL
   -- 7. 값 확인 (타입 변환)
   SELECT '7.값', '빈 문자열 -> NULL (all_types id=1 c_varchar2)', 'NULL',
